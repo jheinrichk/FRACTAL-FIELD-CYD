@@ -1,0 +1,11 @@
+# built by tools/build_sim.sh, tools/probe.sh and tools/sheet.sh
+sim/ffsim
+sim/ffsim_asan
+sim/probe
+sim/sheet
+# built by tools/build_web.sh (web/site/ is kept: it is the playable page)
+web/build/
+# screenshots written by the test scripts
+out/
+__pycache__/
+*.pyc

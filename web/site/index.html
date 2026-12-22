@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FRACTAL//FIELD simulator</title>
+<meta name="claude:search" content="A browser simulator of the FRACTAL//FIELD firmware for the ESP32 Cheap Yellow Display. The mouse or a finger acts as the stylus on a 320 by 240 screen drawn inside a yellow circuit board: tap, drag and hold to open menus, play Recursive Drift (the fractal tunnel shooter), draw on the scratchpad. It runs the sketch code compiled to WebAssembly with made-up Wi-Fi, Bluetooth and card storage. Also called an emulator or test player.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: the board on the left at whole-number scale, one column of bench controls on the right. */
+:root {
+  --bg: #eceff2; --panel: #ffffff; --ink: #151a1f; --muted: #5b6672; --line: #cdd4db;
+  --accent: #0a7f78; --accent-ink: #ffffff; --warn: #a23b1f; --pcb: #e2b616; --pcb-dark: #b08a05; --silk: #2b2507;
+  --display: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  --body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg: #0f1317; --panel: #171d23; --ink: #e7ebef; --muted: #98a4b0; --line: #2a343e;
+    --accent: #35c2b6; --accent-ink: #06211f; --warn: #ff9a7a; --pcb: #c9a012; --pcb-dark: #8f7204; --silk: #1c1804; color-scheme: dark; }
+}
+:root[data-theme="dark"] { --bg: #0f1317; --panel: #171d23; --ink: #e7ebef; --muted: #98a4b0; --line: #2a343e;
+  --accent: #35c2b6; --accent-ink: #06211f; --warn: #ff9a7a; --pcb: #c9a012; --pcb-dark: #8f7204; --silk: #1c1804; color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 400 15px/1.5 var(--body); }
+h1, h2 { font-family: var(--display); font-weight: 600; text-wrap: balance; margin: 0; }
+button, select, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel);
+  --claude-color: var(--ink); --claude-background: var(--panel); --claude-font-family: var(--body); }
+.top h1 { font-size: 18px; letter-spacing: 0.02em; }
+.top .sub { color: var(--muted); font-size: 13px; }
+#status { margin-left: auto; font: 500 12px/1.4 var(--display); padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); }
+#status[data-state="run"] { color: var(--accent); border-color: var(--accent); }
+#status[data-state="stop"] { color: var(--warn); border-color: var(--warn); }
+</style>
+<claude-header class="top">
+  <h1>FRACTAL//FIELD simulator</h1>
+  <span class="sub">Sketch v1.0.0 running in this page. Mouse or finger is the stylus.</span>
+  <span id="status" data-state="load">Starting</span>
+</claude-header>
+
+<style>
+.bench { display: grid; grid-template-columns: minmax(0, auto) minmax(280px, 400px); gap: 24px; padding: 20px; align-items: start; justify-content: center; }
+@media (max-width: 860px) { .bench { grid-template-columns: minmax(0, 1fr); padding: 16px; } }
+.boardwrap { min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.board { background: var(--pcb); border: 1px solid var(--pcb-dark); border-radius: 12px; padding: 14px 14px 10px; display: inline-flex; flex-direction: column; gap: 10px;
+  box-shadow: 0 1px 0 rgba(255,255,255,.35) inset, 0 6px 18px rgba(0,0,0,.18); position: relative; }
+.board::before, .board::after { content: ""; position: absolute; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--bg); border: 1px solid var(--pcb-dark); }
+.board::before { left: 5px; } .board::after { right: 5px; }
+.glass { background: #05070a; border-radius: 4px; padding: 6px; line-height: 0; }
+#screen { display: block; width: 320px; height: 240px; background: #000; touch-action: none; cursor: crosshair; user-select: none; -webkit-user-select: none; }
+#screen.sharp { image-rendering: pixelated; }
+.silk { display: flex; align-items: center; gap: 10px; font: 500 11px/1 var(--display); color: var(--silk); letter-spacing: 0.04em; }
+.silk .part { margin-left: auto; opacity: .8; }
+.key { display: inline-flex; align-items: center; gap: 6px; background: none; border: 0; padding: 2px 0; cursor: pointer; color: var(--silk); font: inherit; letter-spacing: inherit; }
+.key i { width: 22px; height: 22px; border-radius: 50%; background: #1c1f22; border: 3px solid #c8ccd0; display: inline-block; }
+.key[aria-pressed="true"] i { background: var(--accent); border-color: #f2f4f5; }
+.key:active i { transform: translateY(1px); }
+.hint { color: var(--muted); font-size: 13px; max-width: 62ch; text-align: center; min-height: 1.5em; }
+</style>
+<main class="bench">
+<section class="boardwrap" aria-label="Board">
+  <div class="board" id="board">
+    <div class="glass"><canvas id="screen" width="320" height="240" aria-label="Board screen, 320 by 240. Press and drag as with the stylus."></canvas></div>
+    <div class="silk">
+      <button class="key" id="rst" type="button" title="Restart the board"><i></i>RST</button>
+      <button class="key" id="boot" type="button" aria-pressed="false" title="BOOT key: press to hold down, press again to let go"><i></i>BOOT</button>
+      <span class="part">ESP32-2432S028R 320x240</span>
+    </div>
+  </div>
+  <div class="hint" id="hint">RST restarts the board. Press BOOT while the title is on screen to open the touch setup.</div>
+</section>
+
+<style>
+.side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.card h2 { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.gest { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 14px; }
+.gest dt { font: 500 13px/1.5 var(--display); }
+.gest dd { margin: 0; color: var(--muted); }
+.row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 12px; }
+.row label { font-size: 14px; }
+.row output { font: 500 13px/1 var(--display); font-variant-numeric: tabular-nums; min-width: 3ch; text-align: right; }
+.row input[type="range"] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+.check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.check input { accent-color: var(--accent); width: 16px; height: 16px; }
+select { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; width: 100%; }
+.btn { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+.btn:hover { border-color: var(--accent); }
+.btn.danger[data-armed="1"] { background: var(--warn); border-color: var(--warn); color: #fff; }
+.note { color: var(--muted); font-size: 13px; margin: 0; }
+.acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+</style>
+<aside class="side">
+  <section class="card">
+    <h2>Stylus</h2>
+    <dl class="gest">
+      <dt>Tap</dt><dd>Keys. On artwork: focal point and a colour wave.</dd>
+      <dt>Drag</dt><dd>Move the view. Left edge zooms, right edge sets the colour rate.</dd>
+      <dt>Swipe up</dt><dd>From the bottom edge: Quick Controls.</dd>
+      <dt>Hold 5 s</dt><dd>Keep still on artwork or clock: opens that mode's menu.</dd>
+      <dt>Game</dt><dd>Menu &gt; Fractal game. Press and drag left or right: the tube turns. While pressed the ship fires. NOVA at the bottom left when its ring is full. The key at the top right pauses.</dd>
+    </dl>
+  </section>
+
+  <section class="card">
+    <h2>Timing</h2>
+    <select id="timing" aria-label="Timing">
+      <option value="fast">Fast: the speed of this computer</option>
+      <option value="slow">Slow: a rough guess at the board</option>
+    </select>
+    <p class="note" id="timingNote">Slow computes the geometry at about 1/40 of this computer's speed and shows 20 pictures per second. The board has not been measured, so this is a guess.</p>
+  </section>
+
+  <section class="card">
+    <h2>Surroundings (made up)</h2>
+    <div class="row"><label for="nets">Wi-Fi networks nearby</label><output id="netsOut" for="nets">9</output>
+      <input id="nets" type="range" min="0" max="40" step="1" value="9"></div>
+    <div class="row"><label for="ble">Bluetooth adverts per second</label><output id="bleOut" for="ble">60</output>
+      <input id="ble" type="range" min="0" max="300" step="5" value="60"></div>
+    <p class="note">RF Studio on the board reads these. Wi-Fi setup for the clock lists four invented networks. Any password of 8 or more characters connects.</p>
+  </section>
+
+  <section class="card">
+    <h2>Storage</h2>
+    <label class="check"><input id="sd" type="checkbox" checked> microSD card inserted</label>
+    <div class="acts">
+      <button class="btn danger" id="erase" type="button">Erase board and card</button>
+      <span class="note" id="storeNote"></span>
+    </div>
+    <p class="note">Settings and saved compositions are kept in this browser where it allows that. They do not reach a real board.</p>
+  </section>
+
+  <section class="card">
+    <h2>Exported pictures</h2>
+    <div id="pics" class="acts"></div>
+    <p class="note" id="picsNote">None yet. On artwork: Quick Controls, Save, Save Image (PNG).</p>
+  </section>
+</aside>
+</main>
+
+<style>
+.real { max-width: 1010px; margin: 0 auto; padding: 0 20px 28px; }
+.real h2 { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+.tablewrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 7px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+th { font: 600 12px/1.4 var(--display); color: var(--muted); }
+td:first-child { font-weight: 500; white-space: nowrap; }
+</style>
+<section class="real">
+  <h2>What this page tests</h2>
+  <div class="tablewrap"><table>
+    <tr><th>Part</th><th>Here</th><th>On the board</th></tr>
+    <tr><td>Program</td><td>The sketch's own files, compiled for the browser without changes</td><td>The same files compiled for the ESP32</td></tr>
+    <tr><td>Screen</td><td>The same 320 x 240 pictures, drawn by the sketch</td><td>ILI9341 or ST7789 panel. Colours and viewing angle differ</td></tr>
+    <tr><td>Stylus</td><td>Exact pointer position through the sketch's touch filter</td><td>Resistive panel with pressure and noise</td></tr>
+    <tr><td>Speed</td><td>Much faster, or the Slow guess</td><td>Not measured</td></tr>
+    <tr><td>Wi-Fi, Bluetooth</td><td>Invented counts from the sliders</td><td>Real scans</td></tr>
+    <tr><td>Memory</td><td>Free memory shows a fixed figure</td><td>Limited. Bluetooth lowers the artwork detail</td></tr>
+    <tr><td>Clock</td><td>Unset at start. Network time takes this device's time</td><td>Unset at start. Network time from the internet</td></tr>
+  </table></div>
+</section>
+
+<script src="ffweb.wasm.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
