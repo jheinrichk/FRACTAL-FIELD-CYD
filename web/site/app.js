@@ -21,7 +21,6 @@ const canPause = !window.__ffNoPause && typeof WebAssembly === "object" &&
 let wasmModule = null;
 let cur = null;                              // the board that is switched on
 let slow = false;
-let downloads = null;
 
 // ---------------------------------------------------------------- what the board keeps
 // kind 0 = settings memory, 1 = internal flash, 2 = microSD card. Kept in this browser where allowed.
@@ -43,21 +42,15 @@ function keepPut(kind, key, bytes) {
   try { localStorage.setItem(LS + kind + ":" + key, b64(bytes)); } catch (e) { /* not allowed or full: the page still works */ }
 }
 function keepDel(kind, key) { try { localStorage.removeItem(LS + kind + ":" + key); } catch (e) {} }
-function keepLoad(hotData) {
-  let found = 0;
+function keepLoad() {
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
       if (!k || !k.startsWith(LS)) continue;
       const kind = Number(k.charAt(LS.length));
-      if (kind >= 0 && kind < 3) { store[kind].set(k.slice(LS.length + 2), unb64(localStorage.getItem(k))); found++; }
+      if (kind >= 0 && kind < 3) { store[kind].set(k.slice(LS.length + 2), unb64(localStorage.getItem(k))); }
     }
   } catch (e) {}
-  if (!found && hotData && Array.isArray(hotData.store)) {
-    for (const item of hotData.store) {
-      try { if (item[0] >= 0 && item[0] < 3) store[item[0]].set(String(item[1]), unb64(item[2])); } catch (e) {}
-    }
-  }
 }
 function keepErase() {
   for (const m of store) m.clear();
@@ -343,15 +336,10 @@ function showPictures() {
     cap.textContent = name + (kind === 2 ? " (card)" : " (flash)");
     cap.style.cssText = "overflow-wrap:anywhere;color:var(--muted)";
     fig.append(im, cap);
-    if (downloads) {
-      const save = document.createElement("button");
-      save.type = "button"; save.className = "btn"; save.textContent = "Save";
-      save.addEventListener("click", () => {
-        downloads.save({ filename: name, data: data.slice() }).then(() => { cap.textContent = name + " saved"; },
-          (err) => { cap.textContent = name + (err && err.code === "declined" ? " not saved" : " could not be saved here"); });
-      });
-      fig.append(save);
-    }
+    const save = document.createElement("a");
+    save.className = "btn"; save.textContent = "Save";
+    save.href = picUrls.get(id); save.download = name;
+    fig.append(save);
     box.append(fig);
   }
   $("picsNote").textContent = names.length ? "Kept until this page is closed." : "None yet. On artwork: Quick Controls, Save, Save Image (PNG).";
@@ -375,11 +363,11 @@ function fit() {
 window.addEventListener("resize", fit);
 
 // ---------------------------------------------------------------- start
-function start(hotData) {
+function start() {
   fit();
-  keepLoad(hotData);
-  let bench = hotData && hotData.bench;
-  try { bench = bench || JSON.parse(localStorage.getItem(LS + "bench") || "null"); } catch (e) {}
+  keepLoad();
+  let bench = null;
+  try { bench = JSON.parse(localStorage.getItem(LS + "bench") || "null"); } catch (e) {}
   benchRestore(bench);
   if (!canPause) {
     $("timing").value = "fast"; $("timing").disabled = true;
@@ -390,26 +378,11 @@ function start(hotData) {
   if (typeof WebAssembly !== "object" || !window.FFWEB_WASM) { setStatus("stop", "Stopped"); $("hint").textContent = "This view does not allow WebAssembly, which the simulator needs."; return; }
   WebAssembly.compile(unb64(window.FFWEB_WASM)).then((mod) => { wasmModule = mod; return power(); })
     .catch((e) => { console.error(e); setStatus("stop", "Stopped"); $("hint").textContent = "The program could not be loaded: " + (e && e.message ? e.message : e); });
-  if (window.claude && typeof window.claude.use === "function") {
-    window.claude.use("downloads").then((d) => { downloads = d; if (d) showPictures(); }, () => {});
-  }
-}
-// Kept across a republish of this page: the bench settings and the board's small files.
-function snapshot() {
-  const list = [];
-  let total = 0;
-  for (let kind = 0; kind < 3; kind++) for (const [key, data] of store[kind]) {
-    if (data.length > 16000 || total + data.length > 300000) continue;
-    total += data.length; list.push([kind, key, b64(data)]);
-  }
-  return { bench: benchState(), store: list };
 }
 window.__ff = {                                           // for test scripts
   state: () => (cur && cur.ex && !cur.dead ? JSON.parse(textAt(cur, cur.ex.ff_state())) : null),
   mode: () => (canPause ? "steps" : "one"),
   alive: () => !!(cur && cur.ex && !cur.dead),
 };
-const hot = window.claude && window.claude.hot;
-if (hot && hot.snapshot) hot.snapshot(snapshot);
-if (hot && hot.ready) hot.ready(start); else start((hot && hot.data) || {});
+start();
 })();

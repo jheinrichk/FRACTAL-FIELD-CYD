@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FRACTAL//FIELD simulator</title>
-<meta name="claude:search" content="A browser simulator of the FRACTAL//FIELD firmware for the ESP32 Cheap Yellow Display. The mouse or a finger acts as the stylus on a 320 by 240 screen drawn inside a yellow circuit board: tap, drag and hold to open menus, play Recursive Drift (the fractal tunnel shooter), draw on the scratchpad. It runs the sketch code compiled to WebAssembly with made-up Wi-Fi, Bluetooth and card storage. Also called an emulator or test player.">
+<meta name="description" content="A browser simulator of the FRACTAL//FIELD firmware for the ESP32 Cheap Yellow Display. The mouse or a finger acts as the stylus on a 320 by 240 screen drawn inside a yellow circuit board: tap, drag and hold to open menus, play Recursive Drift (the fractal tunnel shooter), draw on the scratchpad. It runs the sketch code compiled to WebAssembly with made-up Wi-Fi, Bluetooth and card storage. Also called an emulator or test player.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -33,19 +33,18 @@ button, select, input { font: inherit; color: inherit; }
 <body>
 
 <style>
-.top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel);
-  --claude-color: var(--ink); --claude-background: var(--panel); --claude-font-family: var(--body); }
+.top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .top h1 { font-size: 18px; letter-spacing: 0.02em; }
 .top .sub { color: var(--muted); font-size: 13px; }
 #status { margin-left: auto; font: 500 12px/1.4 var(--display); padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); }
 #status[data-state="run"] { color: var(--accent); border-color: var(--accent); }
 #status[data-state="stop"] { color: var(--warn); border-color: var(--warn); }
 </style>
-<claude-header class="top">
+<header class="top">
   <h1>FRACTAL//FIELD simulator</h1>
   <span class="sub">Sketch v1.0.0 running in this page. Mouse or finger is the stylus.</span>
   <span id="status" data-state="load">Starting</span>
-</claude-header>
+</header>
 
 <style>
 .bench { display: grid; grid-template-columns: minmax(0, auto) minmax(280px, 400px); gap: 24px; padding: 20px; align-items: start; justify-content: center; }
@@ -95,6 +94,7 @@ button, select, input { font: inherit; color: inherit; }
 select { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; width: 100%; }
 .btn { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
 .btn:hover { border-color: var(--accent); }
+a.btn { color: inherit; text-align: center; text-decoration: none; }
 .btn.danger[data-armed="1"] { background: var(--warn); border-color: var(--warn); color: #fff; }
 .note { color: var(--muted); font-size: 13px; margin: 0; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
