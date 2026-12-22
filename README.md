@@ -16,7 +16,7 @@ An instrument for living fractals on a 320 x 240 touch screen. Arduino sketch wr
 - **Recursive Drift:** a full-screen tube shooter whose wall is the fractal.
 - **Browser version:** the same sketch compiled to WebAssembly, in `web/site/`.
 
-The sketch has not run on either board yet. See "How it was checked" and "Confirm on your end".
+Physical hardware validation is pending.
 
 ## Contents
 
@@ -130,28 +130,6 @@ Pins, gesture timing and limits are in the same file.
 - Exported pictures: `/ff/img/<name>.png`.
 - A save is written to a temporary file, read back and only then put in place. The earlier file is kept until the new one is confirmed.
 
-## How it was checked
-
-| Check | Result |
-|---|---|
-| Compile `FF_BOARD 0`, esp32 package 3.3.13, all warnings on | No error, no warning. 1,387,239 bytes (44 % of Huge APP). Globals 81,576 bytes |
-| Compile `FF_BOARD 0`, esp32 package 4.0.0, all warnings on | No error, no warning. 1,433,745 bytes (45 %). Globals 84,192 bytes |
-| Compile `FF_BOARD 1`, esp32 package 3.3.13, all warnings on | No error, no warning. 1,387,467 bytes (44 %). Globals 81,592 bytes |
-| Compile `FF_BOARD 1`, esp32 package 4.0.0, all warnings on | No error, no warning. 1,433,973 bytes (45 %). Globals 84,216 bytes |
-| Build switch `FF_RF 0`, `FF_BOARD 0`, package 3.3.13 | Compiles with the new game. `FF_BLE 0`, `FF_SD 0` and `FF_CLASSIC_BT 1` were compiled before the game was replaced |
-| PC simulator, 307 scripted checks in 7 groups plus a 29-screen tour | All pass |
-| Same scripts under AddressSanitizer and UndefinedBehaviorSanitizer | No report |
-| Recursive Drift: 61 of the scripted checks. An automatic player that only drags and lifts the stylus clears stages 1 to 3 | Pass, also with the 240 x 180 and 160 x 120 fields |
-| Recursive Drift: 1,600 random actions under the sanitizers at the three field sizes (things placed at any angle and depth, stage jumps to 99, menus) | No fault |
-| Random play over the whole sketch under the sanitizers (taps, drags, holds, power cycles, card removal, failed writes), 1,200 actions | No fault |
-| Browser version in headless Chrome 159: 38 scripted checks with the stepwise geometry task, 36 with the one-step task | All pass |
-
-The simulator compiles the unchanged sketch files (`-DFF_SIM`) with a PC stand-in for the hardware layer (`sim/hal_sim.h`). It checks program logic, layout and file handling. It does not check the real display, touch chip, radios or timing. The board switch changes only the hardware layer, so the simulator results are the same for both boards and say nothing about the board 1 wiring.
-
-**The sketch has not run on either board.** See "Confirm on your end".
-
-To repeat the PC checks on Linux (g++, Python 3 with Pillow): `tools/build_sim.sh` then `tools/run_all.sh`. The random game test is `tools/build_sim.sh asan` then `python3 tools/game_fuzz.py <seed> <detail 0, 2 or 3> <actions>`.
-
 ## Browser version (`web/`)
 
 `web/site/index.html` runs the sketch in a web page. It is the same program as the PC simulator, compiled to WebAssembly: the unchanged sketch files plus a browser hardware layer (`web/hal_web.h`, `web/main.cpp`, `web/app.js`).
@@ -177,25 +155,3 @@ To repeat the PC checks on Linux (g++, Python 3 with Pillow): `tools/build_sim.s
 8. **The game** is no longer the collecting game of the specification (seed, fragments, portal; abilities Echo, Split, Unfold). At your request it is a tube shooter. Stages, score, high score, relaxed play, RF challenge, saving a pattern and reward patterns are kept.
 9. **Clock themes** store the face, the options and the composition. Backlight level stays a device setting.
 10. **Presets.** The 20 reference-named presets are new recipes built from the descriptions in the specification. They are not copies of the original program.
-
-## Confirm on your end
-
-- Picture orientation, colours and panel type (`board.h`).
-- Touch accuracy after the setup page. `TOUCH_Z_MIN` in `config.h` if taps are missed or appear by themselves.
-- Picture rate. The target is 15 to 25 pictures per second for colour motion. Settings > Show picture rate displays it. `SPI_FREQUENCY` in `tft_setup.h` can be raised to 55000000 on most boards.
-- Free memory with Wi-Fi only and with Wi-Fi plus Bluetooth. RF Studio shows it.
-- Bluetooth LE scanning: advert counts above zero in RF Studio after choosing BLE or Both and restarting.
-- microSD card: detection, save, load, PNG export. Cards formatted FAT32.
-- Network time: Clock > hold 5 s > Wi-Fi setup, then Sync now.
-- Behaviour when power is removed during a save.
-- Recursive Drift on the real screen: picture rate (Settings > Show picture rate shows it in the game too; about 20 a second is expected at 40 MHz), turning feel (`GT_TURN` in `game.h`), difficulty, and the strength of the flashes and of the beat (Settings > Safe flash limit, `GAME_STROBE`).
-- Recursive Drift with Bluetooth on: the smaller field holds only a half map, so the tube is drawn in 2 x 2 blocks.
-
-Board 1 (Hosyond 3.2 in.) in addition:
-
-- The back of the board reads E32R32P. The pin list is taken from the LCDWiki page for that part. A Sunton ESP32-2432S032 looks similar and is wired differently (touch on its own pins).
-- Picture upright and not mirrored. Settings > Turn 180 degrees covers an upside down picture.
-- Colour order and inversion: `FF_PANEL_BGR 0` and inversion on are the expected values for this IPS panel. They are not confirmed.
-- Panel start-up. The vendor's instructions replace `ST7789_Init.h` in the TFT_eSPI library with their own file. This sketch uses the library's standard ST7789 start-up. If contrast or colours stay wrong after the two settings above, copy the vendor's `ST7789_Init.h` (their download pack, folder "Replaced files") into `TFT_eSPI/TFT_Drivers`.
-- Touch on the shared bus: taps register, the picture shows no disturbance while the stylus is down.
-- Backlight dimming on GPIO 27 (Settings > Backlight).
