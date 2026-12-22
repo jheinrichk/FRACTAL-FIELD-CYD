@@ -2,9 +2,9 @@
 
 An instrument for living fractals on a 320 x 240 touch screen. Arduino sketch written to the December 2026 development specification.
 
-![Twelve screens of Recursive Drift, the tube shooter in FRACTAL//FIELD, from the PC simulator](docs/recursive-drift-screens.png)
+![Sixteen screens of FRACTAL//FIELD from the PC simulator: main menu, artwork, Quick Controls, generator console, colour stops, RF Studio, Gallery, fractal clock, scratchpad, Fractalize and the Recursive Drift game](docs/fractal-field-screens.png)
 
-*Recursive Drift, the game in the sketch. The pictures come from the PC simulator, not from a board.*
+*Sixteen screens of the sketch. The pictures come from the PC simulator, not from a board.*
 
 ## What it does
 
