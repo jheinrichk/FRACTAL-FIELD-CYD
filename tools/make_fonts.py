@@ -1,5 +1,6 @@
 # Builds fonts.h: anti-aliased (4 bits per pixel) bitmap fonts for the FRACTAL//FIELD sketch.
-# Source faces: DejaVu Sans / DejaVu Sans Mono (free licence, see README). Run: python3 tools/make_fonts.py
+# Source faces: DejaVu Sans, DejaVu Sans Bold and DejaVu Sans Mono Bold.
+# Distributed under the Bitstream Vera and DejaVu licence. Run: python3 tools/make_fonts.py
 import sys
 from PIL import Image, ImageFont, ImageDraw
 D = "/usr/share/fonts/truetype/dejavu/"

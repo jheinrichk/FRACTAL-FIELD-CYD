@@ -139,19 +139,50 @@ Pins, gesture timing and limits are in the same file.
 - Wi-Fi and Bluetooth counts are invented and set by sliders. Free memory is a fixed figure. Speed is not the board's speed.
 - To rebuild after changing the sketch: `pip install ziglang`, then `tools/build_web.sh`. `tools/test_web.py` plays it in headless Chrome (needs Playwright).
 
-## Fonts
+## Practical notes
 
-`fonts.h` holds bitmap fonts made by `tools/make_fonts.py` from DejaVu Sans, DejaVu Sans Bold and DejaVu Sans Mono Bold. The DejaVu fonts are free to use and to pass on under the Bitstream Vera and DejaVu licence.
+### RF Studio
 
-## Differences from the specification
+RF is not drawn as a spectrum. The board measures nearby 2.4 GHz activity and lets those measurements gently change the artwork. Wi-Fi sweeps and Bluetooth listening windows take turns on the ESP32's shared radio. RF Studio cannot detect 5 GHz or 6 GHz signals or every Bluetooth transmission.
 
-1. **Bluetooth LE scanning** talks to the Bluetooth controller directly (HCI). A full Bluetooth host library together with Wi-Fi and the 76,800-byte artwork field does not fit in memory without PSRAM.
-2. **Switching Bluetooth on or off needs a restart** (RF Studio shows a key for it). The memory layout is decided when the board starts.
-3. **With Bluetooth on**, Automatic detail computes the artwork at 240 x 180 and scales it to the full screen. Settings > Artwork detail can force another size.
-4. **Classic Bluetooth inquiry** is left out of the default build. Set `FF_CLASSIC_BT 1` to add it. It then has its own switch in RF Studio.
-5. **Weighted blend** mixes the two layers by an ordered dot pattern, because one index field with one selector bit per element is kept in place of two full fields.
-6. **PNG pictures are not compressed.** Indexed pictures are about 79 KB, 24-bit pictures about 232 KB. Any viewer opens them.
-7. **File format** is a versioned binary recipe with a 40 x 30 preview, not JSON.
-8. **The game** is no longer the collecting game of the specification (seed, fragments, portal; abilities Echo, Split, Unfold). At your request it is a tube shooter. Stages, score, high score, relaxed play, RF challenge, saving a pattern and reward patterns are kept.
-9. **Clock themes** store the face, the options and the composition. Backlight level stays a device setting.
-10. **Presets.** The 20 reference-named presets are new recipes built from the descriptions in the specification. They are not copies of the original program.
+#### How it works
+
+1. **Listen:** Wi-Fi is swept passively at adjustable intervals of 3 to 8 seconds without joining a network. Bluetooth LE adverts are counted between sweeps. RF Studio does not retain network names, device addresses or packet contents.
+2. **Measure:** the measurements become five signals. Use Calibrate baseline to set the current surroundings as a reference.
+3. **Map:** each signal drives a property of the artwork. Choose the target in RF Studio > Mapping.
+4. **Smooth:** changes fade in over about 3 seconds. Influence (default 60%) limits how far RF can pull a value from your own setting. If measurements become stale, the effect fades out.
+
+| Measurement | Drives by default |
+|---|---|
+| Busiest Wi-Fi channel | Fold count |
+| Number of Wi-Fi networks | Pattern density |
+| BLE adverts per second | Speed of colour travel |
+| Average signal level | Brightness |
+| Wi-Fi/BLE balance | Mix ratio of the two layers |
+
+Other targets include orientation, pattern family, palette richness, morph speed, pulse rate, depth and ripple size.
+
+Two events also show directly. A sudden change in the BLE advert rate starts a wave of colour across the picture. A jump in signal level gives a short warp.
+
+#### What you see in RF Studio
+
+- Network count, busiest channel and dBm for Wi-Fi.
+- Adverts per second, an estimated device count and dBm for BLE.
+- A bar chart of networks per Wi-Fi channel, with the busiest bar highlighted.
+- The age of the data and the current influence.
+
+#### To use it
+
+Set RF Studio > Radios to Wi-Fi, BLE or Both and turn RF response on. Switching Bluetooth on or off requires a restart; use Restart to apply radios in RF Studio.
+
+- With Bluetooth enabled, Automatic artwork detail renders at 240 x 180 and scales to the full screen. Settings > Artwork detail lets you select another size.
+- Classic Bluetooth inquiry is disabled by default. Set `FF_CLASSIC_BT 1` in `config.h` before compiling to add it to RF Studio.
+
+In the browser version, counts are simulated and set by sliders. The radios have not yet been validated on physical hardware.
+
+### Artwork, storage and clock
+
+- Weighted blend uses an ordered dot pattern to mix the two layers.
+- Exported PNGs are uncompressed: indexed pictures are about 79 KB and 24-bit pictures about 232 KB.
+- Saved compositions use a binary recipe format, not JSON.
+- Clock themes save the face, options and composition. Backlight level remains a device-wide setting.
