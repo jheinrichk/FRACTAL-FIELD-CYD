@@ -265,6 +265,7 @@ struct Gfx {
 static uint16_t gfxBuf[SCREEN_W * STRIP_H];
 typedef void (*GfxDrawFn)(Gfx& g);
 static void (*gfxStripHook)() = nullptr;      // called between strips (touch sampling)
+static bool gfxSwapRB = false;                // Settings "Swap red and blue": for a panel wired for the other colour order
 static void halPush(int x, int y, int w, int h, const uint16_t* px);
 
 static void gfxPresent(int x, int y, int w, int h, GfxDrawFn fn) {
@@ -280,6 +281,10 @@ static void gfxPresent(int x, int y, int w, int h, GfxDrawFn fn) {
   for (int sy = y; sy < y + h; sy += rows) {
     g.cy = (int16_t)sy; g.ch = (int16_t)imin(rows, y + h - sy);
     fn(g);
+    if (gfxSwapRB) {
+      const int n = w * g.ch;
+      for (int i = 0; i < n; i++) { const uint16_t c = gfxBuf[i]; gfxBuf[i] = (uint16_t)((c << 11) | (c & 0x07E0u) | (c >> 11)); }
+    }
     halPush(x, sy, w, g.ch, gfxBuf);
     if (gfxStripHook) gfxStripHook();
   }

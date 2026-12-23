@@ -209,6 +209,7 @@ static bool gtFieldOn() {
   gtMap = fld + gtTW * gtTH;
   gtBuildMap();
   wave.on = 0;
+  engMotionSharp = 0;                    // the wall texture is small and changes in jumps: plain passes at full speed
   gtOn = true;
   return true;
 }
@@ -219,7 +220,7 @@ static void gtBind() {
   gm.e = gtm->e; gm.s = gtm->s; gm.sp = gtm->sp; gm.pop = gtm->pop; gm.stk = gtm->stk; gm.order = gtm->order; gm.nOrder = 0;
 }
 static void gtFieldOff() {
-  if (gtOn) { engineHalt(); fieldSetSize(FIELD_TIERS[fieldTier][0], FIELD_TIERS[fieldTier][1]); gtOn = false; }
+  if (gtOn) { engineHalt(); fieldSetSize(FIELD_TIERS[fieldTier][0], FIELD_TIERS[fieldTier][1]); gtOn = false; engMotionSharp = cfg.motion == 0; }
   gm.e = nullptr; gm.s = nullptr; gm.sp = nullptr; gm.pop = nullptr; gm.stk = nullptr; gm.order = nullptr; gm.nOrder = 0;
   if (gtm) { free(gtm); gtm = nullptr; }
 }

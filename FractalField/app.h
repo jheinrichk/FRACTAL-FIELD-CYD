@@ -689,8 +689,18 @@ static void rfDraw(Gfx& g) {
     else snprintf(b, sizeof(b), bOn ? "BLE  listening" : (rfWantsBle() ? "BLE  restart needed" : "BLE  off"));
     g.text(FONT_S, 10, 46, b, bOn ? C_TEXT : (rfWantsBle() ? C_WARN : C_FAINT));
     uint32_t ageW = rf.haveWifi ? (now - rf.tWifiData) / 1000u : 0, ageB = rf.haveBle ? (now - rf.tBleData) / 1000u : 0;
-    snprintf(b, sizeof(b), "age  Wi-Fi %lu s  BLE %lu s   influence %d%%", (unsigned long)ageW, (unsigned long)ageB, (int)(rf.influence * 100.0f + 0.5f));
-    g.text(FONT_S, 10, 60, b, C_DIM);
+    // why the picture is not being changed, if it is not
+    const char* why = nullptr;
+    if (!wOn && !bOn) why = rfWantsBle() ? "No effect yet: restart to switch Bluetooth on" : "No effect: the radios are off";
+    else if (!S.rf.on) why = "No effect: RF response is Off";
+    else if (!S.rf.influence) why = "No effect: Influence is set to Manual";
+    else if (anim.frozen) why = "No effect: the picture is frozen";
+    else if (rf.influence <= 0.001f) why = "No effect yet: waiting for a measurement";
+    if (why) g.text(FONT_S, 10, 60, why, C_WARN);
+    else {
+      snprintf(b, sizeof(b), "age  Wi-Fi %lu s  BLE %lu s   influence %d%%", (unsigned long)ageW, (unsigned long)ageB, (int)(rf.influence * 100.0f + 0.5f));
+      g.text(FONT_S, 10, 60, b, C_DIM);
+    }
     snprintf(b, sizeof(b), "field %dx%d   free memory %u KB", FW, FH, (unsigned)(halFreeHeap() >> 10));
     g.text(FONT_S, 10, 74, b, C_FAINT);
     // channel histogram, 1..13
@@ -708,7 +718,7 @@ static void rfTouch(const TEvent& e) {
 }
 static void rfTick(uint32_t) {
   if (sheetTick(rfSheet)) uiInvalidateAll();
-  if ((uint32_t)(millis() - rfPageT) > 500u) { rfPageT = millis(); uiInvalidate(0, 0, SCREEN_W, 96); }
+  if ((uint32_t)(millis() - rfPageT) > 500u) { rfPageT = millis(); if (rf.influence > 0.001f && rfSheet.mode == SM_NONE) uiInvalidateAll(); else uiInvalidate(0, 0, SCREEN_W, 96); }
 }
 static const Page PAGE_RF = { rfEnter, rfTick, rfDraw, rfTouch, rfLeave, 0 };
 static void appOpenRf() { pagePush(&PAGE_RF); }
@@ -717,7 +727,9 @@ static void appOpenRf() { pagePush(&PAGE_RF); }
 static const Prop SET_PROPS[] = {
   { "Display", 0, PT_HEAD, 0, 0, 0 },
   { "Backlight", C_BACKLIGHT, PT_INT, 10, 100, 5 }, { "Colour brightness", C_BCAP, PT_INT, 30, 100, 5 }, { "Safe flash limit", C_SAFE, PT_INT, 0, 100, 10 },
-  { "Invert colours", C_INVERT, PT_TOGGLE, 0, 1, 1 }, { "Turn 180 degrees", C_FLIP, PT_TOGGLE, 0, 1, 1 }, { "Artwork detail", C_DETAIL, PT_ENUM, 0, 3, 1 },
+  { "Colour test", C_COLTEST, PT_ACTION, 0, 0, 0 }, { "Invert colours", C_INVERT, PT_TOGGLE, 0, 1, 1 }, { "Swap red and blue", C_SWAPRB, PT_TOGGLE, 0, 1, 1 },
+  { "Turn 180 degrees", C_FLIP, PT_TOGGLE, 0, 1, 1 }, { "Artwork detail", C_DETAIL, PT_ENUM, 0, 3, 1 },
+  { "Moving pictures", C_MOTION, PT_ENUM, 0, 1, 1 },
   { "Show picture rate", C_FPS, PT_TOGGLE, 0, 1, 1 },
   { "Stylus", 0, PT_HEAD, 0, 0, 0 },
   { "Sensitivity", C_SENS, PT_INT, 20, 200, 10 }, { "Drag smoothing", C_SMOOTH, PT_INT, 0, 90, 10 }, { "Double tap", P_DBLTAP, PT_ENUM, 0, 2, 1 },
@@ -807,6 +819,10 @@ static const char* const HELP_TEXT[] = {
   "5 GHz or 6 GHz, and signal strength is not distance.",
   "Bluetooth needs memory. When it is on, the artwork is",
   "calculated at 240 x 180 and shown full screen.",
+  "Two switches: Radios starts the measuring, RF response",
+  "lets this composition follow it. The page says why",
+  "when the picture is not being changed. The number",
+  "beside each mapping is its present level, 0 to 100.",
   "",
   "#Clock",
   "There is no battery clock. After power-up the time",
@@ -815,6 +831,19 @@ static const char* const HELP_TEXT[] = {
   "time zone or Set time by hand. Wi-Fi is used only to",
   "fetch the time. Tap the clock to step through seconds,",
   "date and weekday.",
+  "The time is lost when the power goes or the reset key",
+  "is pressed. Restart in the menus keeps it. With Wi-Fi",
+  "set up, Sync at start sets the clock at every power-up.",
+  "The board hears 2.4 GHz networks only.",
+  "",
+  "#Display",
+  "Settings, Colour test shows red, green, blue, white",
+  "and black with their names. If they are wrong, change",
+  "Invert colours or Swap red and blue there. No new",
+  "upload is needed.",
+  "Moving pictures, Sharp: a moving picture keeps its",
+  "full detail and the motion goes as fast as the board",
+  "can draw it. Fast, coarse: full speed in blocks.",
   "",
   "#Storage",
   "Compositions, drawings and clock themes are saved to",
@@ -849,7 +878,8 @@ static const char* const HELP_TEXT[] = {
   "",
   "#Start-up",
   "To repeat the touch setup at start-up, press BOOT",
-  "while the title is on screen.",
+  "while the title is on screen. The colour test follows",
+  "the touch setup.",
 };
 #define HELP_N ((int)(sizeof(HELP_TEXT) / sizeof(HELP_TEXT[0])))
 #define HELP_ROW 13
@@ -878,6 +908,60 @@ static void helpTouch(const TEvent& e) {
 static const Page PAGE_HELP = { nullptr, nullptr, helpDraw, helpTouch, nullptr, 0 };
 static void appOpenHelp() { helpScroll = 0; pageGo(&PAGE_HELP); }
 
+// ================================================================ colour test
+// Shows named colours so a wrong colour setting of the panel can be seen and put right on the device:
+// "Invert colours" and "Swap red and blue" act at once and are stored. Shown once after the first touch setup,
+// and from Settings.
+static bool colFirstBoot = false;
+static int8_t colPress = -1;
+static const Btn colBtns[] = { { 258, 2, 58, 20, "Done", 1, BF_SMALL | BF_ACCENT } };
+static void colEnter() { colPress = -1; }
+static void colSwatch(Gfx& g, int x, int y, int w, int h, uint16_t c, const char* name) {
+  g.fillRect(x - 1, y - 1, w + 2, h + 2, RGB565(0x60, 0x60, 0x60));
+  g.fillRect(x, y, w, h, c);
+  g.text(FONT_S, x + w / 2, y + h + 3, name, C_TEXT, AL_CENTER);
+}
+static void colDraw(Gfx& g) {
+  g.fill(C_BG);
+  uiTitle(g, "COLOUR TEST");
+  uiBtns(g, colBtns, 1);
+  colSwatch(g, 8, 30, 96, 44, 0xF800, "RED");
+  colSwatch(g, 112, 30, 96, 44, 0x07E0, "GREEN");
+  colSwatch(g, 216, 30, 96, 44, 0x001F, "BLUE");
+  colSwatch(g, 8, 94, 96, 28, 0xFFFF, "WHITE");
+  colSwatch(g, 112, 94, 96, 28, 0x0000, "BLACK");
+  for (int i = 0; i < 8; i++) { const int v = i * 255 / 7; g.fillRect(216 + i * 12, 94, 12, 28, RGB565(v, v, v)); }
+  g.text(FONT_S, 264, 125, "DARK TO LIGHT", C_TEXT, AL_CENTER);
+  g.text(FONT_S, 160, 142, "Every field must show the colour named under it.", C_TEXT, AL_CENTER);
+  char b[40];
+  snprintf(b, sizeof(b), "Invert colours: %s", cfg.invert ? "On" : "Off");
+  uiKey(g, 8, 158, 150, 28, b, BF_SMALL | (cfg.invert ? BF_ON : 0), colPress == 0);
+  snprintf(b, sizeof(b), "Swap red and blue: %s", cfg.swapRB ? "On" : "Off");
+  uiKey(g, 162, 158, 150, 28, b, BF_SMALL | (cfg.swapRB ? BF_ON : 0), colPress == 1);
+  g.text(FONT_S, 160, 194, "White shows as black: change Invert colours.", C_DIM, AL_CENTER);
+  g.text(FONT_S, 160, 208, "Red and blue exchanged: change Swap red and blue.", C_DIM, AL_CENTER);
+  g.text(FONT_S, 160, 224, "The choice is stored. No new upload is needed.", C_FAINT, AL_CENTER);
+}
+static void colTouch(const TEvent& e) {
+  if (uiBtnTouch(colBtns, 1, e) == 1) {
+    if (colFirstBoot) { colFirstBoot = false; pageGo(&PAGE_SPLASH); } else appOpenSettings();
+    return;
+  }
+  int k = (e.y >= 158 && e.y < 186) ? (e.x < 160 ? 0 : 1) : -1;
+  if (e.type == TE_DOWN) { colPress = (int8_t)k; uiInvalidateAll(); }
+  else if (e.type == TE_MOVE) { if (k != colPress && colPress >= 0) { colPress = -1; uiInvalidateAll(); } }
+  else {
+    const int was = colPress; colPress = -1;
+    if (was >= 0 && was == k) {
+      if (k == 0) cfg.invert = cfg.invert ? 0 : 1; else cfg.swapRB = cfg.swapRB ? 0 : 1;
+      cfgApply(); cfgSave();
+    }
+    uiInvalidateAll();
+  }
+}
+static const Page PAGE_COLTEST = { colEnter, nullptr, colDraw, colTouch, nullptr, 0 };
+static void appOpenColourTest() { colFirstBoot = false; pageGo(&PAGE_COLTEST); }
+
 // ================================================================ touch setup
 static uint8_t calStep; static float calRaw[3][2]; static uint32_t calSumX, calSumY; static uint16_t calCnt; static uint8_t calMiss; static uint32_t calT0;
 static bool calFirstBoot = false; static char calMsg[40]; static Cal calPrev;
@@ -886,7 +970,7 @@ static void calDone(bool ok) {
   touchRawMode = false;
   if (ok) halPrefPut("cal", &cal, sizeof(cal)); else cal = calPrev;
   touchFlush(); touch.down = false; tPend = false;
-  if (calFirstBoot) { calFirstBoot = false; pageGo(&PAGE_SPLASH); } else { appOpenSettings(); toast(ok ? "Touch setup saved" : "Touch setup unchanged"); }
+  if (calFirstBoot) { calFirstBoot = false; colFirstBoot = true; pageGo(&PAGE_COLTEST); } else { appOpenSettings(); toast(ok ? "Touch setup saved" : "Touch setup unchanged"); }
 }
 static void calEnter() { touchRawMode = true; calPrev = cal; calStep = 0; calCnt = 0; calSumX = calSumY = 0; calMiss = 0; calT0 = millis(); calMsg[0] = 0; }
 static void calDraw(Gfx& g) {
@@ -960,6 +1044,7 @@ static int appBl = -1;
 static void appBegin() {
   halBegin();
   fmathBegin();
+  surpriseSeed ^= halEntropy();          // Surprise starts a different run after every power-up
   calDefault();
   cfgLoad();
   cfgApply();
@@ -984,7 +1069,9 @@ static void appBegin() {
   bool haveCal = halPrefGet("cal", &cal, sizeof(cal)) && cal.valid;
   if (!haveCal) calDefault();
   appLast = millis(); appAutoT = appLast; appVaryT = appLast; appIdleT = appLast;
-  if (!haveCal || halBootHeld()) appBootKeySetup(); else pageGo(&PAGE_SPLASH);
+  if (!haveCal || halBootHeld()) appBootKeySetup();
+  else if (cfgTakenOver) { colFirstBoot = true; pageGo(&PAGE_COLTEST); }      // first start after an update from r4: check the colours once
+  else pageGo(&PAGE_SPLASH);
   LOGF("FRACTAL//FIELD %s field %dx%d heap %u\n", FF_VERSION, FW, FH, (unsigned)halFreeHeap());
 }
 
@@ -1014,6 +1101,7 @@ static void appLoop() {
   rfService();
   rfSlew((float)dt * 0.001f);
   clockService();
+  clockKeepTick();
   // seeded automatic variation
   if (S.autoVary && !anim.frozen && pageCur && pageCur->anim && pageCur != &PAGE_GAME && (uint32_t)(now - appVaryT) > (uint32_t)S.autoVary * 60000u) {
     appVaryT = now;

@@ -2,7 +2,8 @@
 // network time, clock themes.
 //
 // A standard CYD has no battery-backed clock. After power-up the time is "not set" until it comes from
-// the network or is entered by hand, and the face says so instead of showing a wrong time.
+// the network or is entered by hand, and the face says so instead of showing a wrong time. The time is
+// kept through a restart made by the program itself (see halClockKept).
 #pragma once
 #include "props.h"
 
@@ -26,6 +27,8 @@ static const TzDef TZS[] = {
 #define TZ_COUNT ((int)(sizeof(TZS) / sizeof(TZS[0])))
 static void clockApplyTz() { if (cfg.tzIdx >= TZ_COUNT) cfg.tzIdx = 0; halSetTz(TZS[cfg.tzIdx].posix); }
 
+// the day the clock was last set, kept in flash: after a power cut "Set time and date" opens there and not at a fixed date
+static void clockRememberDay() { uint32_t t = halEpoch(); halPrefPut("lastt", &t, sizeof(t)); }
 static void clockSyncStart() {
 #if FF_RF
   if (!cfg.ssid[0]) { snprintf(clkMsg, sizeof(clkMsg), "Set up Wi-Fi first"); return; }
@@ -47,6 +50,7 @@ static void clockService() {
   } else {
     if (ntpDone()) {
       clkNtp = 0; clkState = TS_NTP; clkSyncEpoch = halEpoch();
+      clockRememberDay();
       ntpDisconnect((cfg.rfMode & 1) != 0);
       snprintf(clkMsg, sizeof(clkMsg), "Time set from the network");
     } else if (el > 12000u) { clkNtp = 0; ntpDisconnect((cfg.rfMode & 1) != 0); snprintf(clkMsg, sizeof(clkMsg), "No answer from the time server"); }
@@ -54,9 +58,17 @@ static void clockService() {
   uiInvalidateAll();
 #endif
 }
+static uint32_t clkNoteT = 0;
+static void clockKeepTick() {                       // once a second: note the time for a restart
+  if ((uint32_t)(millis() - clkNoteT) < 1000u) return;
+  clkNoteT = millis();
+  halClockNote(clkState);
+}
 static void clockBegin() {
   clockApplyTz();
   clkState = TS_UNSET; clkNtp = 0;
+  const uint8_t kept = halClockKept();
+  if (kept == TS_MANUAL || kept == TS_NTP) { clkState = kept; clkSyncEpoch = halEpoch(); snprintf(clkMsg, sizeof(clkMsg), "Kept through the restart"); }
   if (cfg.ntpBoot && cfg.ssid[0]) clockSyncStart();
 }
 
@@ -402,6 +414,8 @@ static void tsAction(uint16_t) {
   clockApplyTz();
   halSetEpoch(halMkTime(t));
   clkState = TS_MANUAL; clkSyncEpoch = halEpoch(); clkLastDay = 0;
+  clockRememberDay();
+  halClockNote(clkState);
   snprintf(clkMsg, sizeof(clkMsg), "Set by hand");
   pagePop();
   toast("Clock set");
@@ -409,7 +423,12 @@ static void tsAction(uint16_t) {
 static const Btn tsBtns[] = { { 258, 2, 58, 20, "Back", 1, BF_SMALL } };
 static void tsEnter() {
   struct tm t; halLocal(halEpoch(), t);
-  if (!clockTimeValid()) { t.tm_year = 2026 - 1900; t.tm_mon = 11; t.tm_mday = 21; t.tm_hour = 12; t.tm_min = 0; }
+  if (!clockTimeValid()) {
+    // not set: start at the day the clock was last set, so that after a power cut only the time of day is left to enter
+    uint32_t last = 0;
+    if (halPrefGet("lastt", &last, sizeof(last)) && last > 1735689600u) { halLocal(last, t); t.tm_hour = 12; t.tm_min = 0; }
+    else { t.tm_year = 2026 - 1900; t.tm_mon = 11; t.tm_mday = 21; t.tm_hour = 12; t.tm_min = 0; }
+  }
   tsV[0] = t.tm_hour; tsV[1] = t.tm_min; tsV[2] = t.tm_mday; tsV[3] = t.tm_mon + 1; tsV[4] = iclamp(t.tm_year + 1900, 2025, 2060);
   sheetInit(tsSheet, TS_PROPS, 6, 4, 30, 312, 206);
   tsSheet.get = tsGet; tsSheet.set = tsSet; tsSheet.text = tsText; tsSheet.action = tsAction;
@@ -421,22 +440,36 @@ static const Page PAGE_TIMESET = { tsEnter, tsTick, tsDraw, tsTouch, nullptr, 0 
 static void appOpenTimeSet() { pagePush(&PAGE_TIMESET); }
 
 // ---------------------------------------------------------------- Wi-Fi setup (for network time only)
-static uint8_t wfState;         // 0 scanning, 1 list, 2 failed
+// The page has the radio to itself while it is open (rfHoldRadio): RF Studio starts no sweep and closes its
+// Bluetooth window. A first look that finds nothing is followed by a slower one. A network can also be entered
+// by name (a hidden one, or one the scan does not show).
+#define WF_ROWS 6                // networks shown; the row after them is "Other network"
+static uint8_t wfState;         // 0 looking, 1 list, 2 Wi-Fi did not start, 3 not enough memory
+static uint8_t wfTry;           // 0 first look, 1 second, slower look
+static bool wfKeep = false;     // coming back from the keyboard: show the list as it was
 static int wfCount; static char wfNames[10][33]; static int wfRssi[10]; static int8_t wfPress;
 static const Btn wfBtns[] = { { 130, 2, 60, 20, "Forget", 3, BF_SMALL }, { 194, 2, 60, 20, "Rescan", 2, BF_SMALL }, { 258, 2, 58, 20, "Back", 1, BF_SMALL } };
 static void wfStart() {
+  rfHoldRadio(true);
+  wfTry = 0;
 #if FF_RF
-  wfState = wifiListStart() ? 0 : 2;
+  if (!halWifiUp && halFreeHeap() < RF_NEED_WIFI) wfState = 3;
+  else wfState = wifiListStart(false) ? 0 : 2;
 #else
   wfState = 2;
 #endif
   wfCount = 0; wfPress = -1;
   uiInvalidateAll();
 }
-static void wfEnter() { wfStart(); }
+static void wfEnter() {
+  if (wfKeep) { wfKeep = false; rfHoldRadio(true); wfPress = -1; uiInvalidateAll(); return; }
+  wfStart();
+}
 static void wfLeave() {
+  rfHoldRadio(false);
 #if FF_RF
   wifiListEnd();
+  if (wfState == 0) wfState = 1;                      // a look cut short by leaving the page
   if (!(cfg.rfMode & 1) && !clkNtp) halWifiOff();
 #endif
 }
@@ -457,25 +490,53 @@ static void wfTick(uint32_t) {
     snprintf(wfNames[wfCount], 33, "%s", nm); wfRssi[wfCount] = r; wfCount++;
   }
   wifiListEnd();
+  if (!wfCount && wfTry == 0) {                       // nothing heard: look once more, slower
+    wfTry = 1;
+    if (wifiListStart(true)) { uiInvalidateAll(); return; }
+  }
   wfState = 1;
   uiInvalidateAll();
 #endif
 }
+static inline int wfShown() { return wfCount < WF_ROWS ? wfCount : WF_ROWS; }
 static void wfDraw(Gfx& g) {
   g.fill(C_BG);
   uiTitle(g, "WI-FI SETUP");
   uiBtns(g, wfBtns, 3);
-  if (wfState == 0) g.text(FONT_M, 160, 110, "Looking for networks...", C_DIM, AL_CENTER);
-  else if (wfState == 2) g.text(FONT_M, 160, 110, "Wi-Fi is not available", C_WARN, AL_CENTER);
-  else if (!wfCount) g.text(FONT_M, 160, 110, "No network found", C_DIM, AL_CENTER);
-  for (int i = 0; i < wfCount && i < 7; i++) {
-    int y = 30 + i * 26;
-    bool cur = !strcmp(wfNames[i], cfg.ssid);
-    uiKey(g, 6, y, 308, 24, "", cur ? BF_ON : 0, wfPress == i);
-    char nm[28]; snprintf(nm, sizeof(nm), "%.26s", wfNames[i]);
-    g.text(FONT_M, 14, y + 5, nm, C_TEXT);
-    char r[12]; snprintf(r, sizeof(r), "%d dBm", wfRssi[i]);
-    g.text(FONT_S, 306, y + 7, r, C_DIM, AL_RIGHT);
+  char b[64];
+  const unsigned kb = (unsigned)(halFreeHeap() >> 10);
+  if (wfState == 0) g.text(FONT_M, 160, 110, wfTry ? "Looking again, slower..." : "Looking for networks...", C_DIM, AL_CENTER);
+  else if (wfState == 2) {
+    g.text(FONT_M, 160, 100, "Wi-Fi did not start", C_WARN, AL_CENTER);
+    snprintf(b, sizeof(b), "Free memory %u KB. Try Rescan, or restart the board.", kb);
+    g.text(FONT_S, 160, 122, b, C_DIM, AL_CENTER);
+  } else if (wfState == 3) {
+    g.text(FONT_M, 160, 92, "Not enough free memory for Wi-Fi", C_WARN, AL_CENTER);
+    snprintf(b, sizeof(b), "%u KB free, %u KB needed.", kb, (unsigned)(RF_NEED_WIFI >> 10));
+    g.text(FONT_S, 160, 114, b, C_DIM, AL_CENTER);
+    g.text(FONT_S, 160, 130, "Settings: Artwork detail to Reduced, then Restart.", C_DIM, AL_CENTER);
+  } else {
+    const int shown = wfShown();
+    for (int i = 0; i <= shown; i++) {
+      int y = 30 + i * 26;
+      if (i == shown) {                               // the last row: a name typed in
+        uiKey(g, 6, y, 308, 24, "", 0, wfPress == i);
+        g.text(FONT_M, 14, y + 5, "Other network: enter its name", C_MINT);
+        break;
+      }
+      bool cur = !strcmp(wfNames[i], cfg.ssid);
+      uiKey(g, 6, y, 308, 24, "", cur ? BF_ON : 0, wfPress == i);
+      char nm[28]; snprintf(nm, sizeof(nm), "%.26s", wfNames[i]);
+      g.text(FONT_M, 14, y + 5, nm, C_TEXT);
+      char r[12]; snprintf(r, sizeof(r), "%d dBm", wfRssi[i]);
+      g.text(FONT_S, 306, y + 7, r, C_DIM, AL_RIGHT);
+    }
+    if (!wfCount) {
+      g.text(FONT_M, 160, 92, "No network found", C_WARN, AL_CENTER);
+      g.text(FONT_S, 160, 114, "The board hears 2.4 GHz only, not 5 or 6 GHz.", C_DIM, AL_CENTER);
+      snprintf(b, sizeof(b), "Two looks made. Free memory %u KB.", kb);
+      g.text(FONT_S, 160, 130, b, C_DIM, AL_CENTER);
+    }
   }
   g.text(FONT_S, 160, 222, "Used only to fetch the time. The password stays on this device.", C_FAINT, AL_CENTER);
   toastDraw(g);
@@ -484,23 +545,32 @@ static void wfPassDone(bool ok, const char* text) {
   if (!ok) return;
   snprintf(cfg.pass, sizeof(cfg.pass), "%s", text);
   cfgSave();
+  wfKeep = false;
   pagePop();                                      // back to the clock settings
   clockSyncStart();
+}
+static void wfAskPass() { wfKeep = true; kbOpen("Password (empty if the network has none)", "", 63, wfPassDone, true); }
+static void wfNameDone(bool ok, const char* text) {
+  if (!ok || !text[0]) return;
+  snprintf(cfg.ssid, sizeof(cfg.ssid), "%s", text);
+  wfAskPass();
 }
 static void wfTouch(const TEvent& e) {
   int id = uiBtnTouch(wfBtns, 3, e);
   if (id == 1) { pagePop(); return; }
   if (id == 2) { wfStart(); return; }
   if (id == 3) { cfg.ssid[0] = 0; cfg.pass[0] = 0; cfgSave(); toast("Network forgotten"); uiInvalidateAll(); return; }
+  const int shown = wfShown();
   int row = (e.y >= 30) ? (e.y - 30) / 26 : -1;
-  if (row >= wfCount || row > 6 || e.y < 30) row = -1;
+  if (wfState != 1 || row > shown || e.y < 30) row = -1;
   if (e.type == TE_DOWN) { wfPress = (int8_t)row; uiInvalidateAll(); }
   else if (e.type == TE_MOVE) { if (row != wfPress && wfPress >= 0) { wfPress = -1; uiInvalidateAll(); } }
   else {
     int was = wfPress; wfPress = -1; uiInvalidateAll();
     if (was >= 0 && was == row) {
+      if (row == shown) { wfKeep = true; kbOpen("Name of the network", "", 32, wfNameDone); return; }
       snprintf(cfg.ssid, sizeof(cfg.ssid), "%s", wfNames[row]);
-      kbOpen("Password for this network", "", 63, wfPassDone, true);
+      wfAskPass();
     }
   }
 }

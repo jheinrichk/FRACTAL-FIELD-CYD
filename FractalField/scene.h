@@ -384,13 +384,19 @@ static void sceneSurprise(Scene& s, uint32_t seed) {
       if (r.pick(5) == 0) L.twist = (int8_t)(r.pick(60) - 30);
       if (r.pick(6) == 0) L.ripple = (uint8_t)r.pick(40);
     }
-    L.field = (uint8_t)r.pick(FLD_COUNT); L.fieldAmt = (uint8_t)(30 + r.pick(60));
+    // phase field: the three ring-shaped ones (radial, ripple, tunnel) together come up once in five
+    static const uint8_t flds[] = { FLD_ANGULAR, FLD_ANGULAR, FLD_ANGULAR, FLD_ANGULAR, FLD_RISE, FLD_RISE, FLD_RISE, FLD_RISE,
+                                    FLD_SWEEP, FLD_SWEEP, FLD_SWEEP, FLD_SWEEP, FLD_RADIAL, FLD_RIPPLE, FLD_TUNNEL };
+    L.field = flds[r.pick((int)sizeof(flds))]; L.fieldAmt = (uint8_t)(30 + r.pick(60));
     L.colorMode = (uint8_t)(r.pick(5) == 0 ? CM_ANGLE : CM_SMOOTH);
     if (!(s.locks & LOCK_PALETTE)) { palFromDef(s.pal[k], r.pick(PAL_COUNT)); s.pal[k].band = (uint8_t)(1 + (r.pick(4) == 0)); }
     if (!(s.locks & LOCK_SPEED)) { s.speed[k] = (uint8_t)(28 + r.pick(30)); s.dir[k] = r.pick(2) ? 1 : -1; }
   }
   int m = r.pick(10);
-  s.mix = (uint8_t)(m < 5 ? (int)MIX_SINGLE : 1 + r.pick(MIX_COUNT - 2));
+  // two-layer mixers: "Radial regions" (rings) is one choice in nineteen, the others three each
+  static const uint8_t mixes[] = { MIX_ORBIT, MIX_ORBIT, MIX_ORBIT, MIX_WEIGHT, MIX_WEIGHT, MIX_WEIGHT, MIX_BANDS, MIX_BANDS, MIX_BANDS, MIX_DIFF, MIX_DIFF, MIX_DIFF,
+                                   MIX_CELLS, MIX_CELLS, MIX_CELLS, MIX_MASK, MIX_MASK, MIX_MASK, MIX_RADIAL };
+  s.mix = (uint8_t)(m < 5 ? (int)MIX_SINGLE : (int)mixes[r.pick((int)sizeof(mixes))]);
   if (famIsPoint(s.L[0].family, s.L[0].sub) || famIsPoint(s.L[1].family, s.L[1].sub)) { if (s.mix == MIX_ORBIT || s.mix == MIX_DIFF || s.mix == MIX_MASK) s.mix = MIX_SINGLE; }
   s.mixAmt = (uint8_t)(80 + r.pick(100));
   s.phaseOn = (uint8_t)r.pick(2);
@@ -400,4 +406,15 @@ static void sceneSurprise(Scene& s, uint32_t seed) {
   s.spin = (int8_t)(r.pick(4) == 0 ? r.pick(13) - 6 : 0);
   s.focX = s.focY = 0;
   s.hasSource = 0;
+}
+// a composition whose picture is ruled by concentric rings
+static bool sceneRingLike(const Scene& s) {
+  if (s.mix == MIX_RADIAL) return true;
+  const int layers = s.mix == MIX_SINGLE ? 1 : 2;
+  for (int k = 0; k < layers; k++) {
+    const Layer& L = s.L[k];
+    if (s.phaseOn && (L.field == FLD_RADIAL || L.field == FLD_RIPPLE || L.field == FLD_TUNNEL)) return true;
+    if (L.family == FAM_TRAP && L.sub == 0) return true;                    // orbit trap "Ring"
+  }
+  return false;
 }

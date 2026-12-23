@@ -3,7 +3,7 @@
 #include "store.h"
 #include "ui.h"
 
-#define CFG_VER 5
+#define CFG_VER 6               // 6 (r5): motion and swapRB added at the end; a version 5 block is taken over
 struct Settings {
   uint8_t ver;
   uint8_t backlight;            // 10..100
@@ -23,6 +23,8 @@ struct Settings {
   ClockCfg clk;
   char ssid[33];
   char pass[65];
+  uint8_t motion;               // moving pictures: 0 sharp (the motion waits for the drawing), 1 fast and coarse
+  uint8_t swapRB;               // red and blue exchanged (panel with the other colour order)
 };
 static Settings cfg;
 
@@ -42,10 +44,28 @@ static void cfgApply() {
   cfgDragSmooth = cfg.smooth;
   cfgSafeLimit = cfg.safeLimit; cfgBrightCap = cfg.brightCap;
   cfgStoreVol = cfg.storeVol;
+  engMotionSharp = cfg.motion == 0;
+  gfxSwapRB = cfg.swapRB != 0;
 }
 static void cfgSave() { halPrefPut("cfg", &cfg, sizeof(cfg)); }
+static bool cfgTakenOver = false;      // this start took over the settings of an earlier revision: the colour test is shown once
 static void cfgLoad() {
-  if (!halPrefGet("cfg", &cfg, sizeof(cfg)) || cfg.ver != CFG_VER) cfgDefault();
+  if (!halPrefGet("cfg", &cfg, sizeof(cfg)) || cfg.ver != CFG_VER) {
+    // settings stored by r1 to r4 (version 5) are the same block without the fields added since: keep them
+    Settings old;
+    memset(&old, 0, sizeof(old));
+    const size_t n = halPrefGetUpTo("cfg", &old, sizeof(old));
+    if (n >= offsetof(Settings, motion) && old.ver == 5) {
+      cfg = old; cfg.ver = CFG_VER; cfg.motion = 0; cfg.swapRB = 0;
+#ifdef FF_PANEL_INV_NORMAL
+      if (FF_PANEL_INV_NORMAL) cfg.invert = 0;     // r4 needed "Invert colours" on to show true colours on such a panel
+#endif
+      cfgSave();
+      cfgTakenOver = true;
+    } else cfgDefault();
+  }
+  if (cfg.motion > 1) cfg.motion = 0;
+  if (cfg.swapRB > 1) cfg.swapRB = 0;
   cfg.backlight = (uint8_t)iclamp(cfg.backlight, 10, 100);
   if (cfg.rfMode > 3) cfg.rfMode = 0;
   if (cfg.detail > 3) cfg.detail = 0;

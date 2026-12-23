@@ -49,6 +49,7 @@ static void halFlip(bool on) { simFlipped = on; halFlipped = on; }
 // ---- touch ------------------------------------------------------------------------------------
 // The simulated chip reports raw values through a fixed "true" mapping, so the calibration code is tested too.
 static bool simTouchDown = false, simBoot = false, simDropCfg = false;
+static size_t simOldCfgLen = 0;        // above 0: the stored settings are cut to this length and marked version 5, as written by r1 to r4
 static int simTx = 0, simTy = 0;
 static int simTouchSwap = 0;          // 1 = the two ADC channels are exchanged (another panel type)
 static bool halTouchRaw(uint16_t& rx, uint16_t& ry, uint16_t& rz) {
@@ -69,7 +70,17 @@ static uint32_t simHeap = 96000;
 static uint32_t halFreeHeap() { return simHeap; }
 static uint32_t halMaxBlock() { return simHeap / 2; }
 static bool simRestart = false;
-static void halRestart() { simRestart = true; }
+// what the low-power memory of the board holds through a restart made by the program: the clock (file rtc.bin)
+static uint8_t simKeepState = 0, simKeptState = 0;
+static uint32_t simKeepEpoch = 0;
+static std::string simRtcPath();
+static void halRestart() {
+  simRestart = true;
+  if (!simKeepState) return;
+  FILE* f = fopen(simRtcPath().c_str(), "wb");
+  if (f) { fwrite(&simKeepState, 1, 1, f); fwrite(&simKeepEpoch, 4, 1, f); fclose(f); }
+}
+static uint32_t halEntropy() { const char* e = getenv("FF_SIM_ENTROPY"); return e ? (uint32_t)strtoul(e, nullptr, 0) : 0u; }
 static bool simSyncRender = true;
 static std::mutex simMtx;
 static std::condition_variable simCv;
@@ -79,21 +90,38 @@ static inline void halLock() { simLockM.lock(); }
 static inline void halUnlock() { simLockM.unlock(); }
 static void halWorkerStart(void (*fn)(void*)) { std::thread t(fn, nullptr); t.detach(); }
 static void halWorkerWake() { { std::lock_guard<std::mutex> l(simMtx); simWake = true; } simCv.notify_all(); }
+// ESP32 speed emulation (development aid): above 0 the geometry task takes this many times longer than it
+// does on the host, counted in virtual time. The main loop has to pace the virtual clock for this.
+static std::atomic<int> simSlow{0};
+static thread_local std::chrono::steady_clock::time_point simBreathLast;
+static thread_local double simBreathDue = 0;
+static thread_local bool simBreathIdle = true;
 static void halWorkerWait(uint32_t ms) {
+  simBreathIdle = true;
   std::unique_lock<std::mutex> l(simMtx);
   simCv.wait_for(l, std::chrono::milliseconds(ms > 5 ? 5 : ms), [] { return simWake; });
   simWake = false;
 }
-static inline void halWorkerBreath() {}
+static inline void halWorkerBreath() {
+  const int k = simSlow.load();
+  if (k <= 0) return;
+  auto now = std::chrono::steady_clock::now();
+  if (simBreathIdle) { simBreathIdle = false; simBreathLast = now; simBreathDue = (double)simMs.load(); return; }
+  simBreathDue += std::chrono::duration<double, std::milli>(now - simBreathLast).count() * (double)k;
+  while ((double)simMs.load() < simBreathDue) std::this_thread::sleep_for(std::chrono::microseconds(100));
+  simBreathLast = std::chrono::steady_clock::now();
+}
 static inline void halIdle(uint32_t ms) { simMs += ms; std::this_thread::sleep_for(std::chrono::microseconds(300)); }
 static bool renderIdleFwd();
 static void halFrameEnd() {
   simMs += simFrameMs;
+  if (simSlow > 0) std::this_thread::sleep_for(std::chrono::microseconds(simFrameMs * 1000 / simSlow + 20));      // pace the virtual clock for the slowed geometry task
   if (simSyncRender) { for (int i = 0; i < 20000 && !renderIdleFwd(); i++) std::this_thread::sleep_for(std::chrono::microseconds(200)); }
 }
 
 // ---- settings ---------------------------------------------------------------------------------
 static std::string simDir = "/tmp/ffsim";
+static std::string simRtcPath() { return simDir + "/rtc.bin"; }
 static std::map<std::string, std::vector<uint8_t>> simPrefs;
 static void simPrefsSave() {
   FILE* f = fopen((simDir + "/prefs.bin").c_str(), "wb");
@@ -125,6 +153,12 @@ static bool halPrefGet(const char* key, void* buf, size_t len) {
   if (it == simPrefs.end() || it->second.size() != len) return false;
   memcpy(buf, it->second.data(), len);
   return true;
+}
+static size_t halPrefGetUpTo(const char* key, void* buf, size_t cap) {
+  auto it = simPrefs.find(key);
+  if (it == simPrefs.end() || it->second.empty() || it->second.size() > cap) return 0;
+  memcpy(buf, it->second.data(), it->second.size());
+  return it->second.size();
 }
 static bool halPrefPut(const char* key, const void* buf, size_t len) {
   simPrefs[key] = std::vector<uint8_t>((const uint8_t*)buf, (const uint8_t*)buf + len);
@@ -238,6 +272,8 @@ static void halSetEpoch(uint32_t t) { simEpochOfs = (int64_t)t - (int64_t)(simMs
 static void halSetTz(const char* tz) { setenv("TZ", tz, 1); tzset(); }
 static void halLocal(uint32_t t, struct tm& out) { time_t tt = (time_t)t; localtime_r(&tt, &out); }
 static uint32_t halMkTime(struct tm& v) { v.tm_isdst = -1; return (uint32_t)mktime(&v); }
+static void halClockNote(uint8_t state) { simKeepState = state; simKeepEpoch = halEpoch(); }
+static uint8_t halClockKept() { return simKeptState; }
 
 // ---- radios -----------------------------------------------------------------------------------
 static bool halWifiUp = false;
@@ -260,8 +296,12 @@ static int rfWifiScanPoll(RfWifiSnap& s) {
 }
 static const char* const SIM_SSIDS[] = { "HomeNet", "Workshop 2.4", "CYD-Lab", "Guest" };
 static uint64_t simListT0 = 0;
-static bool wifiListStart() { simListT0 = simMs; halWifiUp = true; return true; }
-static int  wifiListPoll() { return simMs - simListT0 < 1200 ? -1 : 4; }
+static int simListNets = 4;            // named networks the list scan finds
+static int simListSecond = 0;          // 1 = only the slower second look finds them
+static bool simListPassive = false;
+static int simListStarts = 0;
+static bool wifiListStart(bool passive) { if (simWifiFail) return false; simListT0 = simMs; simListPassive = passive; simListStarts++; halWifiUp = true; return true; }
+static int  wifiListPoll() { if (simMs - simListT0 < (simListPassive ? 2400u : 1200u)) return -1; return (simListSecond && !simListPassive) ? 0 : simListNets; }
 static void wifiListItem(int i, char* ssid, int cap, int& rssi) { snprintf(ssid, (size_t)cap, "%s", SIM_SSIDS[i & 3]); rssi = -48 - i * 9; }
 static void wifiListEnd() {}
 static uint64_t simNtpT0 = 0, simNtpReq = 0;
@@ -299,6 +339,15 @@ static void halBegin() {
   simMk(simDir);
   simPrefsLoad();
   if (simDropCfg) simPrefs.erase("cfg");            // as after an update that changes the settings layout
+  if (simOldCfgLen && simPrefs.count("cfg")) { auto& v = simPrefs["cfg"]; v[0] = 5; if (v.size() > simOldCfgLen) v.resize(simOldCfgLen); }
+  {                                                 // the clock kept through a restart by the program
+    FILE* f = fopen(simRtcPath().c_str(), "rb");
+    uint8_t st = 0; uint32_t ep = 0;
+    if (f) {
+      if (fread(&st, 1, 1, f) == 1 && fread(&ep, 4, 1, f) == 1 && st) { simKeptState = st; simEpochOfs = (int64_t)ep + 2 - (int64_t)(simMs.load() / 1000); }
+      fclose(f); remove(simRtcPath().c_str());
+    }
+  }
   halBtKept = halPrefGetU8("btkeep", 0) != 0;
   memset(simFb, 0, sizeof(simFb));
   halBacklight(80);

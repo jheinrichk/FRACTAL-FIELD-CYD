@@ -65,11 +65,17 @@ static bool compSaveNew(const char* name, uint8_t type, const ClockCfg* cc) {
   if (type == FT_COMP) { curFileId = id; curFileVol = (uint8_t)vol; snprintf(curFileName, sizeof(curFileName), "%s", name); sceneDirty = false; }
   return true;
 }
-static uint32_t surpriseSeed = 0x00F1E1D0u;
+static uint32_t surpriseSeed = 0x00F1E1D0u;      // appBegin() mixes in a value that differs at every power-up
+static uint8_t surpriseSinceRing = 9;            // Surprises since the last ring-shaped one
 static void doSurprise() {
   histPush();
-  surpriseSeed = hash32(surpriseSeed + 0x9E3779B9u);
-  sceneSurprise(S, surpriseSeed);
+  // a picture of concentric rings comes at most once in four Surprises
+  for (int tries = 0; tries < 8; tries++) {
+    surpriseSeed = hash32(surpriseSeed + 0x9E3779B9u);
+    sceneSurprise(S, surpriseSeed);
+    if (!sceneRingLike(S) || surpriseSinceRing >= 3) break;
+  }
+  if (sceneRingLike(S)) surpriseSinceRing = 0; else if (surpriseSinceRing < 200) surpriseSinceRing++;
   enginePalChanged(); engineKick(KICK_FULL);
 }
 static void resetView() {

@@ -10,7 +10,7 @@ static bool renderIdleFwd() { return renderIdle(); }
 static const char* pageName() {
   struct { const Page* p; const char* n; } t[] = { { &PAGE_SPLASH, "splash" }, { &PAGE_MENU, "menu" }, { &PAGE_CONSOLE, "console" }, { &PAGE_ART, "art" }, { &PAGE_STOPS, "stops" },
     { &PAGE_MORE, "more" }, { &PAGE_SAVE, "save" }, { &PAGE_GALLERY, "gallery" }, { &PAGE_PREVIEW, "preview" }, { &PAGE_RF, "rf" }, { &PAGE_SETTINGS, "settings" }, { &PAGE_HELP, "help" },
-    { &PAGE_CALIB, "calib" }, { &PAGE_CLOCK, "clock" }, { &PAGE_CLOCKSET, "clockset" }, { &PAGE_TIMESET, "timeset" }, { &PAGE_WIFI, "wifi" }, { &PAGE_PAD, "pad" }, { &PAGE_FRACT, "fract" },
+    { &PAGE_CALIB, "calib" }, { &PAGE_COLTEST, "coltest" }, { &PAGE_CLOCK, "clock" }, { &PAGE_CLOCKSET, "clockset" }, { &PAGE_TIMESET, "timeset" }, { &PAGE_WIFI, "wifi" }, { &PAGE_PAD, "pad" }, { &PAGE_FRACT, "fract" },
     { &PAGE_GAME, "game" }, { &PAGE_GAMEMENU, "gamemenu" }, { &PAGE_PICK, "pick" }, { &PAGE_KB, "kb" }, { &PAGE_CONFIRM, "confirm" } };
   for (auto& e : t) if (e.p == pageCur) return e.n;
   return "?";
@@ -118,7 +118,8 @@ static void state() {
          "\"modSpeed\":%.3f,\"modFolds\":%d,\"modBright\":%.3f,\"modFam\":%d,\"rfOn\":%d,"
          "\"gState\":%d,\"gStage\":%d,\"gScore\":%u,\"gActive\":%d,\"gHigh\":%u,\"gBest\":%d,\"unlocked\":%d,\"relaxed\":%d,\"gameRf\":%d,"
          "\"bl\":%d,\"asleep\":%d,\"inv\":%d,\"flip\":%d,\"pushBad\":%ld,\"calValid\":%d,\"kb\":\"%s\",\"pkCount\":%d,\"tab\":%d,\"slot\":%d,\"restart\":%d,\"heap\":%u,\"sd\":%d,\"lockPhase\":%.2f,\"speedScale\":%.2f,\"tz\":%d,"
-         "\"band\":%d,\"ofs\":%d,\"stops\":%d,\"morph\":%d,\"warpKick\":%.1f,\"wave\":%d,\"focX\":%.3f,\"focY\":%.3f,\"fzMethod\":%d,\"detail\":%d,\"seq\":%u,\"clkFace\":%d,\"clkNum\":%d,\"clkDial\":%d,\"clkBand\":%d}\n",
+         "\"band\":%d,\"ofs\":%d,\"stops\":%d,\"morph\":%d,\"warpKick\":%.1f,\"wave\":%d,\"focX\":%.3f,\"focY\":%.3f,\"fzMethod\":%d,\"detail\":%d,\"seq\":%u,\"clkFace\":%d,\"clkNum\":%d,\"clkDial\":%d,\"clkBand\":%d,"
+         "\"fine\":%d,\"rate\":%.3f,\"mstep\":%d,\"motion\":%d,\"wf\":%d,\"wfTry\":%d,\"wfCount\":%d,\"listStarts\":%d,\"held\":%d,\"ring\":%d,\"seed\":%u,\"changed\":%d,\"morphT\":%.3f,\"swapRB\":%d,\"tsD\":%d,\"tsM\":%d,\"tsY\":%d,\"tsH\":%d}\n",
          pageName(), (unsigned long long)simMs.load(), FW, FH, S.L[0].preset, S.L[0].family, S.L[0].sub, S.L[1].family, S.mix, S.mixAmt, S.profile, S.hybridVar, S.phaseOn,
          S.speed[0], S.speed[1], S.dir[0], S.dir[1], S.pal[0].id, S.pal[1].id, anim.frozen, cv.dock ? 1 : 0, S.L[0].scale, S.L[0].cx, S.L[0].cy, S.L[0].ca, S.L[0].cb, S.L[0].rot,
          anim.phase[0], renderIdle() ? 1 : 0, (int)rjDoneStep, fh, zero * 100 / (FW * FH), (int)fldTwo, toastMsg, toastShown ? 1 : 0, galCount, glN, glSel, curFileId, curFileName, sceneDirty ? 1 : 0,
@@ -127,7 +128,8 @@ static void state() {
          rfMod.speedMul, rfMod.folds, rfMod.bright, rfMod.family, S.rf.on,
          gm.state, gm.stage, gm.score, gm.active ? 1 : 0, cfg.gameHigh, cfg.gameBest, cfg.unlocked, cfg.gameRelaxed, cfg.gameRf,
          simBacklight, appAsleep ? 1 : 0, simInverted ? 1 : 0, simFlipped ? 1 : 0, simPushBad, cal.valid, kbText, pkCount, conTab, propSlot, simRestart ? 1 : 0, simHeap, halVolOk[1] ? 1 : 0, engPhaseLock, engSpeedScale, cfg.tzIdx,
-         S.pal[0].band, S.pal[0].ofs, S.pal[0].n, S.morph, anim.kickWarp, wave.on, S.focX, S.focY, fzMethod, cfg.detail, stSeq, cfg.clk.face, cfg.clk.numStyle, cfg.clk.dial, cfg.clk.bandSync);
+         S.pal[0].band, S.pal[0].ofs, S.pal[0].n, S.morph, anim.kickWarp, wave.on, S.focX, S.focY, fzMethod, cfg.detail, stSeq, cfg.clk.face, cfg.clk.numStyle, cfg.clk.dial, cfg.clk.bandSync,
+         engFine, engRate, engMorphStep, cfg.motion, wfState, wfTry, wfCount, simListStarts, rfRadioHeld, sceneRingLike(S) ? 1 : 0, surpriseSeed, (int)rjChanged, anim.morphT, cfg.swapRB, tsV[2], tsV[3], tsV[4], tsV[0]);
   fflush(stdout);
 }
 int main(int argc, char** argv) {
@@ -136,7 +138,7 @@ int main(int argc, char** argv) {
   // settings that must be in place before the sketch starts
   for (int i = 2; i < argc; i++) {
     std::string a = argv[i];
-    if (a == "nosd") simSdPresent = false; else if (a == "boot") simBoot = true; else if (a == "dropcfg") simDropCfg = true; else if (a == "swap") simTouchSwap = 1; else if (a == "log") simLog = true;
+    if (a == "nosd") simSdPresent = false; else if (a == "boot") simBoot = true; else if (a == "dropcfg") simDropCfg = true; else if (a == "oldcfg") simOldCfgLen = offsetof(Settings, motion); else if (a == "swap") simTouchSwap = 1; else if (a == "log") simLog = true;
     else if (a.rfind("epoch=", 0) == 0) simEpochOfs = atoll(a.c_str() + 6);
   }
   appBegin();
@@ -160,6 +162,7 @@ int main(int argc, char** argv) {
     else if (cmd == "shot") { std::string p; in >> p; shot(p); }
     else if (cmd == "sync") { for (int i = 0; i < 400; i++) { appLoop(); if (renderIdle() && rjDoneStep == 1 && i > 2) break; } }
     else if (cmd == "state") state();
+    else if (cmd == "surprise") { doSurprise(); uiInvalidateAll(); }
     else if (cmd == "kbtype") { std::string t; std::getline(in, t); if (!t.empty() && t[0] == ' ') t.erase(0, 1); snprintf(kbText, sizeof(kbText), "%s", t.c_str()); uiInvalidateAll(); }
     else if (cmd == "set") {
       std::string k; long v = 0; in >> k >> v;
@@ -169,6 +172,8 @@ int main(int argc, char** argv) {
       else if (k == "epoch") halSetEpoch((uint32_t)v); else if (k == "boot") simBoot = v != 0; else if (k == "sync") simSyncRender = v != 0; else if (k == "frame") simFrameMs = (int)v;
       else if (k == "cap0") simVolCap[0] = (uint64_t)v; else if (k == "ntpEpoch") simNtpEpoch = (uint32_t)v; else if (k == "rand") simRandState = (uint32_t)v;
       else if (k == "clkState") clkState = (uint8_t)v;
+      else if (k == "morph") S.morph = (uint8_t)v; else if (k == "spin") S.spin = (int8_t)v; else if (k == "motion") { cfg.motion = (uint8_t)v; cfgApply(); }
+      else if (k == "listNets") simListNets = (int)v; else if (k == "listSecond") simListSecond = (int)v; else if (k == "slow") simSlow = (int)v;
       else if (k == "detail") { cfg.detail = (uint8_t)v; cfgSave(); }
       else if (k == "pkScroll") { pkScroll = (int)v; uiInvalidateAll(); }
     }

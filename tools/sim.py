@@ -35,6 +35,9 @@ class Sim:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         Image.open(ppm).save(path)
         return path
+    def pixel(self, x, y):                 # colour on the screen, as 8 bit red, green, blue
+        ppm = os.path.join(self.dir, "px.ppm"); self.cmd("shot " + ppm); self.state()
+        return Image.open(ppm).convert("RGB").getpixel((x, y))
     def restart(self, args=None):          # power cycle: same flash and card, new run
         self.close(); self.start(args)
     def close(self):
@@ -46,6 +49,8 @@ class Sim:
     def boot_to_menu(self):
         if self.state()["page"] == "calib": self.calibrate()
         self.step(300)
+        if self.state()["page"] == "coltest": self.tap(287, 12)      # first start: the colour test follows the touch setup
+        self.step(200)
         if self.state()["page"] == "splash": self.tap(160, 120)
         self.step(200)
 def sheet(paths, out, cols=3, scale=1):

@@ -20,14 +20,14 @@ enum {
   // RF Studio
   P_RFON, R_MODE, R_CLASSIC, P_RFSENS, P_RFINFL, P_RFT0, P_RFT1, P_RFT2, P_RFT3, P_RFT4, P_RFMIN, P_RFMAX, P_RFINT, P_RFSMOOTH, P_RFHYST, P_RFCOOL, R_CALIB, R_RESTART,
   // Settings
-  C_BACKLIGHT, C_INVERT, C_FLIP, C_DETAIL, C_SENS, C_SMOOTH, C_TRAIL, C_SAFE, C_BCAP, C_FPS, C_AUTOSAVE, C_STOREVOL,
+  C_BACKLIGHT, C_INVERT, C_SWAPRB, C_COLTEST, C_FLIP, C_DETAIL, C_MOTION, C_SENS, C_SMOOTH, C_TRAIL, C_SAFE, C_BCAP, C_FPS, C_AUTOSAVE, C_STOREVOL,
   C_CALIB, C_RESCAN, C_DEFAULTS, C_RESTART, C_INFO_INT, C_INFO_SD, C_INFO_HEAP, C_INFO_FIELD, C_INFO_VER,
   P_LAST
 };
 static uint8_t propSlot = 0;            // slot edited by the slot-dependent properties
 static uint16_t propHistId = 0; static uint32_t propHistT = 0;
 static bool cfgDirty = false;
-static void appOpenStops(); static void appOpenCalib(); static void appRestart();
+static void appOpenStops(); static void appOpenCalib(); static void appOpenColourTest(); static void appRestart();
 
 static inline int zoomFromScale(float sc) { return iclamp((int)(-logf(sc / 4.0f) / 0.06f + 0.5f), 0, 200); }
 static inline float scaleFromZoom(int z) { return 4.0f * expf(-0.06f * (float)z); }
@@ -116,8 +116,10 @@ static int propGet(uint16_t id) {
     case P_RFCOOL: return S.rf.cooldown;
     case C_BACKLIGHT: return cfg.backlight;
     case C_INVERT: return cfg.invert;
+    case C_SWAPRB: return cfg.swapRB;
     case C_FLIP: return cfg.flip;
     case C_DETAIL: return cfg.detail;
+    case C_MOTION: return cfg.motion;
     case C_SENS: return cfg.sens;
     case C_SMOOTH: return cfg.smooth;
     case C_TRAIL: return cfg.trail;
@@ -207,7 +209,9 @@ static void propSet(uint16_t id, int v) {
     case P_FREEZE: anim.frozen = (uint8_t)(v ? 1 : 0); return;
     case P_DBLTAP: cfg.dblTap = (uint8_t)v; break;
     case P_RFON: S.rf.on = (uint8_t)(v ? 1 : 0); break;
-    case R_MODE: cfg.rfMode = (uint8_t)v; cfgSave(); cfgSyncBtKeep(); break;       // stored at once: it decides the memory layout at the next start
+    case R_MODE:
+      if (v && !cfg.rfMode && !S.rf.on) S.rf.on = 1;                                // radios switched on: this composition answers to them
+      cfg.rfMode = (uint8_t)v; cfgSave(); cfgSyncBtKeep(); break;                   // stored at once: it decides the memory layout at the next start
     case R_CLASSIC: cfg.classic = (uint8_t)(v ? 1 : 0); break;
     case P_RFSENS: S.rf.sens = (uint8_t)v; break;
     case P_RFINFL: S.rf.influence = (uint8_t)v; break;
@@ -220,8 +224,10 @@ static void propSet(uint16_t id, int v) {
     case P_RFCOOL: S.rf.cooldown = (uint8_t)v; break;
     case C_BACKLIGHT: cfg.backlight = (uint8_t)v; break;
     case C_INVERT: cfg.invert = (uint8_t)(v ? 1 : 0); break;
+    case C_SWAPRB: cfg.swapRB = (uint8_t)(v ? 1 : 0); break;
     case C_FLIP: cfg.flip = (uint8_t)(v ? 1 : 0); break;
     case C_DETAIL: cfg.detail = (uint8_t)v; break;
+    case C_MOTION: cfg.motion = (uint8_t)(v ? 1 : 0); engMotionSharp = cfg.motion == 0; break;
     case C_SENS: cfg.sens = (uint8_t)v; break;
     case C_SMOOTH: cfg.smooth = (uint8_t)v; break;
     case C_TRAIL: cfg.trail = (uint8_t)(v ? 1 : 0); break;
@@ -272,10 +278,15 @@ static void propText(uint16_t id, int v, char* out, int cap) {
     case P_FREEZE: snprintf(out, cap, "%s", v ? "Frozen" : "Animated"); break;
     case P_DBLTAP: snprintf(out, cap, "%s", DBL_NAMES[iclamp(v, 0, 2)]); break;
     case R_MODE: snprintf(out, cap, "%s", RFMODE_NAMES[iclamp(v, 0, 3)]); break;
-    case P_RFT0: case P_RFT1: case P_RFT2: case P_RFT3: case P_RFT4: snprintf(out, cap, "%s", RFT_NAMES[iclamp(v, 0, RFT_COUNT - 1)]); break;
+    case P_RFT0: case P_RFT1: case P_RFT2: case P_RFT3: case P_RFT4:
+      // with live data: the present level of this measurement, 0 to 100
+      if (v != RFT_NONE && rf.influence > 0.001f) snprintf(out, cap, "%s %d", RFT_NAMES[iclamp(v, 0, RFT_COUNT - 1)], (int)(rf.sig[id - P_RFT0] * 100.0f + 0.5f));
+      else snprintf(out, cap, "%s", RFT_NAMES[iclamp(v, 0, RFT_COUNT - 1)]);
+      break;
     case P_RFINT: case P_RFCOOL: snprintf(out, cap, "%d s", v); break;
     case P_RFINFL: if (v == 0) snprintf(out, cap, "Manual"); else snprintf(out, cap, "RF %d%%", v); break;
     case C_DETAIL: snprintf(out, cap, "%s", DETAIL_NAMES[iclamp(v, 0, 3)]); break;
+    case C_MOTION: snprintf(out, cap, "%s", v ? "Fast, coarse" : "Sharp"); break;
     case C_STOREVOL: snprintf(out, cap, "%s", v ? "Internal" : "Card if present"); break;
     case C_BACKLIGHT: case C_SENS: case C_SAFE: case C_BCAP: snprintf(out, cap, "%d%%", v); break;
     case P_SEEDINFO: snprintf(out, cap, "%08lX", (unsigned long)surpriseSeed); break;
@@ -292,7 +303,7 @@ static void propText(uint16_t id, int v, char* out, int cap) {
     }
     case C_INFO_HEAP: snprintf(out, cap, "%u KB", (unsigned)(halFreeHeap() >> 10)); break;
     case C_INFO_FIELD: snprintf(out, cap, "%d x %d", FW, FH); break;
-    case C_INFO_VER: snprintf(out, cap, "%s", FF_VERSION); break;
+    case C_INFO_VER: snprintf(out, cap, "%s %s", FF_VERSION, FF_REV); break;
     default: break;
   }
 }
@@ -317,6 +328,7 @@ static void propAction(uint16_t id) {
     case R_CALIB: rfCalibrate(); toast("Baseline set to the present level"); break;
     case R_RESTART: case C_RESTART: appRestart(); break;
     case C_CALIB: appOpenCalib(); break;
+    case C_COLTEST: appOpenColourTest(); break;
     case C_RESCAN: toast(stMountSd() ? "Card found" : "No card found"); break;
     case C_DEFAULTS: { Settings keep = cfg; cfgDefault(); memcpy(cfg.ssid, keep.ssid, sizeof(cfg.ssid)); memcpy(cfg.pass, keep.pass, sizeof(cfg.pass)); cfg.gameHigh = keep.gameHigh; cfg.gameBest = keep.gameBest; cfg.unlocked = keep.unlocked; cfgApply(); cfgSave(); cfgSyncBtKeep(); toast("Settings restored"); break; }
     default: break;

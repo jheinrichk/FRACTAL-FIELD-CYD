@@ -27,6 +27,8 @@ struct RfState {
 };
 static RfState rf;
 static bool clockNtpBusy();       // clock.h: time sync has priority over scanning
+static uint8_t rfRadioHeld = 0;   // the Wi-Fi setup page has the radio to itself
+static void rfHoldRadio(bool on) { rfRadioHeld = on ? 1 : 0; }
 
 static void rfBegin() {
   memset(&rf, 0, sizeof(rf));
@@ -181,7 +183,14 @@ static void rfSlew(float dt) {
 static void rfService() {
   uint32_t now = millis();
   bool wantW = (cfg.rfMode & 1) != 0, wantB = rfWantsBle() && halBtKept;
-  if (clockNtpBusy()) { rf.phase = 0; return; }
+  if (rfRadioHeld || clockNtpBusy()) {
+    // Wi-Fi setup and the time sync need the one radio for themselves: the Bluetooth window is closed and no sweep
+    // starts. A sweep that is still running is left to end unread.
+    if (bleScanning) { RfBleSnap drop; rfBleHarvest(drop); rfBleScan(false); }
+    rf.phase = 0; rf.tLastSweep = now ? now : 1; rf.tLastBle = now;
+    if (wantW || wantB) snprintf(rf.status, sizeof(rf.status), "Paused: Wi-Fi in use");
+    return;
+  }
   if (!wantW && !wantB) {
     if (bleScanning) rfBleScan(false);
     rf.phase = 0; rf.haveWifi = rf.haveBle = false;

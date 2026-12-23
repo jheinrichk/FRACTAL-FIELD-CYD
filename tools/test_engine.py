@@ -66,4 +66,18 @@ for slot in (0, 1):
 t.check(bad == 0, "all 29 presets load into slot A and slot B", str(bad))
 t.check(max(ints) < 97, "no preset gives an empty picture", str(ints))
 s.close()
+# moving pictures at the speed of the board: the geometry task is slowed down 60 times
+s = Sim("/tmp/ffsim_eng2"); s.boot_to_menu(); menu(s, "resume"); s.set("morph", 0); s.set("spin", 0); s.step(400); s.sync(); h0 = s.state()["fieldHash"]
+s.set("morph", 24); s.set("sync", 0); s.set("slow", 60); s.step(8000); a = s.state()
+t.check(a["mstep"] in (2, 4) and a["fine"] == 1, "at the speed of the board a moving picture is refreshed element by element", "step %s fine %s" % (a["mstep"], a["fine"]))
+t.check(0.04 < a["rate"] <= 1.0, "and the speed of the motion follows the drawing", str(a["rate"]))
+m0 = a["morphT"]; s.step(2000); t.check(s.state()["morphT"] > m0, "the motion goes on")
+s.shot("motion_sharp.png")
+s.set("motion", 1); s.step(3000); b = s.state(); t.check(b["fine"] == 0 and b["rate"] > 0.99, "Moving pictures set to Fast: whole blocks at full speed", "%s %s" % (b["fine"], b["rate"]))
+s.shot("motion_fast.png")
+s.set("motion", 0); s.step(3000); t.check(s.state()["fine"] == 1, "and Sharp again")
+s.set("morph", 0); s.set("slow", 0); s.set("sync", 1); s.step(400); s.sync(); c = s.state()
+t.check(c["step"] == 1 and c["idle"] == 1, "when the motion stops the picture is finished to full detail")
+t.check(c["fieldHash"] == h0, "and is the same picture as before the motion, element for element", "%s %s" % (h0, c["fieldHash"]))
+s.close()
 sys.exit(t.done())

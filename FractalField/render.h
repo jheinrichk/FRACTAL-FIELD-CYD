@@ -13,6 +13,12 @@ static uint8_t* selBits = nullptr;        // FW * FH / 8 selector bits
 static int FW = SCREEN_W, FH = SCREEN_H;
 static uint16_t fxMap[SCREEN_W];          // screen column to field column
 static uint8_t  fyMap[SCREEN_H];          // screen row to field row
+// A field smaller than the screen is stretched with a blend between neighbours (FIELD_SMOOTH). The tables for
+// it are taken from the heap only when the field is a reduced one, so the full field pays nothing for them:
+// left or upper element of every screen column and row, the weight of the next element in quarters, and two
+// screen rows of colours.
+struct FieldSmooth { uint16_t xa[SCREEN_W]; uint8_t xw[SCREEN_W]; uint8_t ya[SCREEN_H], yw[SCREEN_H]; uint16_t wide[2][SCREEN_W]; };
+static FieldSmooth* fsm = nullptr;
 static const int FIELD_TIERS[3][2] = { { 320, 240 }, { 240, 180 }, { 160, 120 } };
 static uint8_t fieldTier = 0;
 
@@ -24,6 +30,28 @@ static void fieldSetSize(int w, int h) {
   for (int x = 0; x < SCREEN_W; x++) fxMap[x] = (uint16_t)(x * w / SCREEN_W);
   for (int y = 0; y < SCREEN_H; y++) fyMap[y] = (uint8_t)(y * h / SCREEN_H);
 }
+// tables for the blended stretch of the w x h field (a reduced field tier). Without memory for them the field is
+// shown by plain element doubling.
+static void fieldSmoothSetup(int w, int h) {
+  if (!FIELD_SMOOTH || w >= SCREEN_W) return;
+  if (!fsm) fsm = (FieldSmooth*)malloc(sizeof(FieldSmooth));
+  if (!fsm) return;
+  // centre of a screen element in field elements, in quarters: (x + 0.5) * w / SCREEN_W - 0.5
+  for (int x = 0; x < SCREEN_W; x++) {
+    int q = ((2 * x + 1) * w * 2) / SCREEN_W - 2;
+    if (q < 0) q = 0;
+    int a = q >> 2, f = q & 3;
+    if (a >= w - 1) { a = w - 1; f = 0; }
+    fsm->xa[x] = (uint16_t)a; fsm->xw[x] = (uint8_t)f;
+  }
+  for (int y = 0; y < SCREEN_H; y++) {
+    int q = ((2 * y + 1) * h * 2) / SCREEN_H - 2;
+    if (q < 0) q = 0;
+    int a = q >> 2, f = q & 3;
+    if (a >= h - 1) { a = h - 1; f = 0; }
+    fsm->ya[y] = (uint8_t)a; fsm->yw[y] = (uint8_t)f;
+  }
+}
 static bool fieldBegin(int tier) {
   for (; tier < 3; tier++) {
     int w = FIELD_TIERS[tier][0], h = FIELD_TIERS[tier][1];
@@ -32,6 +60,7 @@ static bool fieldBegin(int tier) {
     if (a && b) {
       fld = a; selBits = b; fieldTier = (uint8_t)tier;
       fieldSetSize(w, h);
+      fieldSmoothSetup(w, h);
       return true;
     }
     if (a) free(a);
@@ -50,12 +79,15 @@ struct Geom {                       // everything the geometry depends on; compa
   float   focX, focY;
   uint32_t dfVer;
 };
-struct RenderJob { Geom g; uint8_t startStep, endStep, dissolve, skipDone, fresh; };
+struct RenderJob { Geom g; uint8_t startStep, endStep, dissolve, skipDone, fresh; int8_t sub; };
+// sub: -1 = every pass fills whole blocks. 0 and up = motion pass that refreshes one element of each block
+// (element number sub of step x step), so a slowly moving picture keeps its full detail.
 
 static RenderJob rjPending;
 static volatile uint32_t rjReqGen = 0, rjDoneGen = 0;
 static volatile uint8_t  rjDoneStep = 8;        // step size of the last finished pass (1 = full detail)
 static volatile uint16_t rjPassMs = 0;          // duration of the last finished pass
+static volatile uint8_t  rjChanged = 255;       // motion pass: share of the samples that changed clearly, 0..255
 static volatile uint8_t  fldTwo = 0;            // the field in memory uses both palettes
 static volatile uint8_t  fldPoint[2] = { 0, 0 };// slot is a point family (7-bit indices)
 static volatile uint8_t  rjProgress = 0;        // 0..100 of the running job
@@ -95,7 +127,12 @@ static uint8_t rGenBit[2] = { 0, 0 };
 static inline bool renderAbort(uint32_t gen) { halWorkerBreath(); return rjReqGen != gen; }
 
 // One pass over the field in blocks of step x step. Returns false when a newer job arrived.
-static bool pixelPass(const Geom& G, int mode, int step, bool skipDone, bool dissolve, bool fresh, uint32_t gen) {
+// the order in which the elements of a block are refreshed by interleaved motion passes
+static const uint8_t SUB2[4][2] = { { 0, 0 }, { 1, 1 }, { 1, 0 }, { 0, 1 } };
+static const uint8_t SUB4[16][2] = { { 0, 0 }, { 2, 2 }, { 2, 0 }, { 0, 2 }, { 1, 1 }, { 3, 3 }, { 3, 1 }, { 1, 3 },
+                                     { 1, 0 }, { 3, 2 }, { 3, 0 }, { 1, 2 }, { 0, 1 }, { 2, 3 }, { 2, 1 }, { 0, 3 } };
+#define MOTION_CLEAR 20          // index distance from which a sample counts as clearly changed
+static bool pixelPass(const Geom& G, int mode, int step, bool skipDone, bool dissolve, bool fresh, int sub, uint32_t gen) {
   // mode: 0 slot A alone, 1 region mix, 2 arithmetic mix, 3 base slot under an overlay (slot in baseSlot)
   const bool two = G.mix != MIX_SINGLE;
   const bool ptA = rCtx[0].point, ptB = two && rCtx[1].point;
@@ -103,19 +140,50 @@ static bool pixelPass(const Geom& G, int mode, int step, bool skipDone, bool dis
   const int baseSlot = ptA ? 1 : 0;
   const int rows = (FH + step - 1) / step;
   const float du = 2.666667f / (float)FW, dv = 2.0f / (float)FH;
-  for (int ri = 0; ri < rows; ri++) {
-    int r = dissolve ? (int)(((uint32_t)ri * 37u) % (uint32_t)rows) : ri;
-    int fy = r * step;
-    float v = ((float)fy + 0.5f) * dv - 1.0f;
-    bool evenRow = skipDone && ((r & 1) == 0);
-    for (int fx = 0; fx < FW; fx += step) {
-      if (evenRow && (((fx / step) & 1) == 0)) continue;
-      float u = ((float)fx + 0.5f) * du - 1.333333f;
+  // one element per block (interleaved motion pass) is possible for blocks of 2 and 4
+  const bool single = sub >= 0 && (step == 2 || step == 4) && !exactOwner && !fresh;
+  const int ox = single ? (step == 2 ? SUB2[sub & 3][0] : SUB4[sub & 15][0]) : 0;
+  const int oy = single ? (step == 2 ? SUB2[sub & 3][1] : SUB4[sub & 15][1]) : 0;
+  const bool measure = dissolve && !fresh && !exactOwner;
+  uint32_t nSamples = 0, nChanged = 0;
+  // Order of the blocks. A motion pass visits them scattered evenly over the whole picture, so a pass under
+  // way never shows as rows or bands of a different age (until r4 it went row by row in a shuffled order, which
+  // could be seen as thin horizontal lines in a moving picture). Every other pass goes from the top down.
+  const int cols = (FW + step - 1) / step;
+  const uint32_t n = (uint32_t)cols * (uint32_t)rows;
+  int dC = 1, dR = 0;
+  if (dissolve) {
+    uint32_t jump = (uint32_t)((rows * 583) >> 10) * (uint32_t)cols + (uint32_t)((cols * 773) >> 10);
+    for (;;) {                                     // the jump must share no factor with the number of blocks
+      uint32_t a = jump, b = n;
+      while (b) { uint32_t t = a % b; a = b; b = t; }
+      if (a == 1) break;
+      jump++;
+    }
+    dC = (int)(jump % (uint32_t)cols); dR = (int)((jump / (uint32_t)cols) % (uint32_t)rows);
+  }
+  int r = 0, c = 0, tick = 0;
+  for (uint32_t bi = 0; bi < n; bi++) {
+    if (tick == cols) {
+      tick = 0;
+      rjProgress = (uint8_t)(bi * 100u / n);
+      if (renderAbort(gen)) return false;
+    }
+    tick++;
+    const int cr = r, cc = c;
+    c += dC; if (c >= cols) { c -= cols; r++; }
+    r += dR; if (r >= rows) r -= rows;
+    {
+      const int fx = cc * step, fy = cr * step;
+      if (skipDone && ((cr & 1) == 0) && ((cc & 1) == 0)) continue;
+      const int sx = fx + ox, sy = fy + oy;
+      if (sx >= FW || sy >= FH) continue;
+      const float u = ((float)sx + 0.5f) * du - 1.333333f, v = ((float)sy + 0.5f) * dv - 1.0f;
       uint8_t val = 0; int s = 0; bool keep = false;
       if (mode == 0) {
         val = layerEval(rCtx[0], u, v);
       } else if (mode == 1) {
-        s = mixOwner(G, fx, fy, u, v);
+        s = mixOwner(G, sx, sy, u, v);
         if (s ? ptB : ptA) { if (fresh) val = 0; else keep = true; }
         else val = layerEval(rCtx[s], u, v);
       } else if (mode == 2) {
@@ -132,6 +200,20 @@ static bool pixelPass(const Geom& G, int mode, int step, bool skipDone, bool dis
         val = (ptA && ptB) ? 0 : layerEval(rCtx[baseSlot], u, v);
       }
       if (keep && !exactOwner) continue;
+      if (measure) {
+        // the element under the sample holds the sample of the pass (or the round of passes) before
+        const int i = sy * FW + sx;
+        const uint8_t old = fld[i];
+        int d = (int)old - (int)val; if (d < 0) d = -d; if (d > 127) d = 255 - d;
+        nSamples++;
+        if ((old == 0) != (val == 0) || d > MOTION_CLEAR || (two && selRead(i) != s)) nChanged++;
+      }
+      if (single) {
+        const int i = sy * FW + sx;
+        fld[i] = val;
+        if (two) selWrite(i, s);
+        continue;
+      }
       int x1 = fx + step > FW ? FW : fx + step, y1 = fy + step > FH ? FH : fy + step;
       if (!exactOwner) {
         for (int yy = fy; yy < y1; yy++) {
@@ -153,9 +235,9 @@ static bool pixelPass(const Geom& G, int mode, int step, bool skipDone, bool dis
         }
       }
     }
-    rjProgress = (uint8_t)(ri * 100 / rows);
-    if (renderAbort(gen)) return false;
   }
+  if (renderAbort(gen)) return false;
+  rjChanged = (measure && nSamples) ? (uint8_t)(nChanged * 255u / nSamples) : 255;
   return true;
 }
 
@@ -279,7 +361,7 @@ static void renderRun(const RenderJob& job, uint32_t gen) {
   if (needPixels) {
     for (;; step >>= 1) {
       t0 = millis();
-      if (!pixelPass(G, mode, step, skip, dissolve && first, fresh, gen)) return;
+      if (!pixelPass(G, mode, step, skip, dissolve && first, fresh, first ? job.sub : -1, gen)) return;
       rjPassMs = (uint16_t)imin(60000, (int)(millis() - t0));
       rjDoneStep = (uint8_t)step;
       first = false; skip = true;
@@ -392,9 +474,52 @@ static void lutBuild(uint16_t* lut, const uint8_t grad[256][3], const Pal& p, fl
 struct Wave { int16_t x, y; uint32_t t0; uint8_t on; };
 static Wave wave;
 
+// mean of two colours, and a blend with q quarters of b
+static inline uint16_t mix565(uint16_t a, uint16_t b) { return (uint16_t)((a & b) + (((a ^ b) & 0xF7DEu) >> 1)); }
+static inline uint16_t blend565(uint16_t a, uint16_t b, int q) {
+  if (q == 0 || a == b) return a;
+  const uint16_t m = mix565(a, b);
+  return q == 2 ? m : (q == 1 ? mix565(a, m) : mix565(b, m));
+}
+// one field row in colours, stretched to the screen columns x0..x1
+static void fieldRowWide(int fy, uint16_t* out, int x0, int x1, bool two) {
+  const uint8_t* src = fld + fy * FW;
+  const int rowBit = fy * FW;
+  for (int x = x0; x < x1; x++) {
+    const int a = fsm->xa[x], q = fsm->xw[x];
+    uint16_t c0, c1;
+    if (!two) { c0 = lutA[src[a]]; c1 = q ? lutA[src[a + 1]] : c0; }
+    else {
+      const int i = rowBit + a;
+      c0 = ((selBits[i >> 3] >> (i & 7)) & 1) ? lutB[src[a]] : lutA[src[a]];
+      c1 = q ? ((((selBits[(i + 1) >> 3] >> ((i + 1) & 7)) & 1) ? lutB[src[a + 1]] : lutA[src[a + 1]])) : c0;
+    }
+    out[x] = blend565(c0, c1, q);
+  }
+}
+static void fieldBlitSmooth(Gfx& g) {
+  uint16_t (*fieldWide)[SCREEN_W] = fsm->wide;
+  const bool two = fldTwo != 0;
+  const int x0 = g.cx, x1 = g.cx + g.cw;
+  int have[2] = { -1, -1 };                          // field row held in each of the two row stores
+  for (int y = g.cy; y < g.cy + g.ch; y++) {
+    uint16_t* dst = g.row(y);
+    const int a = fsm->ya[y], q = fsm->yw[y];
+    int sa = have[0] == a ? 0 : (have[1] == a ? 1 : -1);
+    if (sa < 0) { sa = (q && have[0] == a + 1) ? 1 : 0; fieldRowWide(a, fieldWide[sa], x0, x1, two); have[sa] = a; }
+    if (!q) { memcpy(dst + x0, fieldWide[sa] + x0, (size_t)(x1 - x0) * 2); continue; }
+    const int sb = 1 - sa;
+    if (have[sb] != a + 1) { fieldRowWide(a + 1, fieldWide[sb], x0, x1, two); have[sb] = a + 1; }
+    const uint16_t* ra = fieldWide[sa]; const uint16_t* rb = fieldWide[sb];
+    for (int x = x0; x < x1; x++) dst[x] = blend565(ra[x], rb[x], q);
+  }
+}
+static void fieldWave(Gfx& g);
 static void fieldBlit(Gfx& g) {
   const bool two = fldTwo != 0;
   const bool direct = (FW == SCREEN_W);
+  // the blended stretch is for the artwork field at its own size (the game uses the block at another size)
+  if (!direct && fsm && FW == FIELD_TIERS[fieldTier][0]) { fieldBlitSmooth(g); fieldWave(g); return; }
   for (int y = g.cy; y < g.cy + g.ch; y++) {
     uint16_t* dst = g.row(y);
     int fy = fyMap[y];
@@ -412,6 +537,11 @@ static void fieldBlit(Gfx& g) {
       }
     }
   }
+  fieldWave(g);
+}
+// the ring that runs out from a tap
+static void fieldWave(Gfx& g) {
+  const bool two = fldTwo != 0;
   if (wave.on) {
     float age = (float)(millis() - wave.t0) * 0.001f;
     float r = 10.0f + age * 150.0f, w = 12.0f;
@@ -470,7 +600,11 @@ static Scene effScene;                    // S plus motion and RF influence, as 
 static Geom  lastGeom;
 static bool  engHaveGeom = false;
 static uint8_t engWant = 0;               // 1 = full redraw requested, 2 = interactive (coarse first)
-static uint8_t engMorphStep = 2;          // adaptive detail while the geometry is moving
+static uint8_t engMorphStep = 2;          // adaptive detail while the geometry is moving: block size of a motion pass
+static uint8_t engFine = 0;               // 1 = motion passes refresh one element per block, so the picture keeps full detail
+static uint8_t engSub = 0;                // element of the block the next interleaved pass refreshes
+static uint8_t engMotionSharp = 1;        // Settings "Moving pictures": 1 = sharp (the motion waits for the drawing), 0 = fast and coarse
+static float   engRate = 1.0f;            // sharp mode: how fast the geometry may move at present, 0.05 .. 1
 static uint32_t engLastSubmit = 0;
 static uint8_t engFresh = 0;
 static bool engFullBusy = false;          // a complete redraw is under way (not just the running motion)
@@ -536,7 +670,7 @@ static void engineTick(uint32_t dtMs) {
       if (anim.phase[k] > 65536.0f) anim.phase[k] -= 65536.0f;
       if (anim.phase[k] < -65536.0f) anim.phase[k] += 65536.0f;
     }
-    anim.morphT += dt * (rfMod.active ? rfMod.morphMul : 1.0f);
+    anim.morphT += dt * (rfMod.active ? rfMod.morphMul : 1.0f) * (engMotionSharp ? engRate : 1.0f);
     anim.switchT += dt * (0.15f + (float)S.mixAmt * 0.002f);
     if (anim.kickWarp > 0.0f) { anim.kickWarp -= dt * 40.0f; if (anim.kickWarp < 0) anim.kickWarp = 0; }
   }
@@ -547,25 +681,50 @@ static void engineTick(uint32_t dtMs) {
   bool changed = !engHaveGeom || memcmp(&g, &lastGeom, sizeof(Geom)) != 0;
   uint32_t now = millis();
   if (engWant == KICK_FULL || !engHaveGeom) {
-    RenderJob j; j.g = g; j.startStep = 8; j.endStep = 1; j.dissolve = 0; j.skipDone = 0; j.fresh = engFresh;
+    RenderJob j; j.g = g; j.startStep = 8; j.endStep = 1; j.dissolve = 0; j.skipDone = 0; j.fresh = engFresh; j.sub = -1;
     renderSubmit(j); lastGeom = g; engHaveGeom = true; engWant = 0; engFresh = 0; engLastSubmit = now; engFullBusy = true;
+    engFine = 0; engRate = 0.3f;                 // a new picture starts to move gently; the rate is found from there
   } else if (engWant == KICK_DRAG) {
     if (changed && (uint32_t)(now - engLastSubmit) >= 45) {
-      RenderJob j; j.g = g; j.startStep = 8; j.endStep = 1; j.dissolve = 0; j.skipDone = 0; j.fresh = 0;
+      RenderJob j; j.g = g; j.startStep = 8; j.endStep = 1; j.dissolve = 0; j.skipDone = 0; j.fresh = 0; j.sub = -1;
       renderSubmit(j); lastGeom = g; engLastSubmit = now;
+      engFine = 0;
     }
     if (!changed) engWant = 0;
   } else if (changed) {
-    if (renderIdle() || (rjDoneStep <= engMorphStep && (uint32_t)(now - engLastSubmit) > 1500)) {
-      if (rjPassMs > 210 && engMorphStep < 8) engMorphStep = (uint8_t)(engMorphStep * 2);
-      else if (rjPassMs < 70 && engMorphStep > 1 && rjDoneStep == engMorphStep) engMorphStep = (uint8_t)(engMorphStep / 2);
+    const bool idle = renderIdle();
+    if (idle || (rjDoneStep <= engMorphStep && (uint32_t)(now - engLastSubmit) > 1500)) {
+      // Block size: a pass should take roughly 50 to 250 ms. Halving the block costs four times the work, so the
+      // finer size is taken only when its pass will still fit (until r4 the two limits were closer than that
+      // and the picture could jump between coarse and fine at every pass).
+      const uint8_t was = engMorphStep;
+      if (rjPassMs > 250 && engMorphStep < 8) engMorphStep = (uint8_t)(engMorphStep * 2);
+      else if (idle && rjPassMs < 50 && engMorphStep > 1 && rjDoneStep == engMorphStep) engMorphStep = (uint8_t)(engMorphStep / 2);
+      if (engMorphStep != was) engSub = 0;
+      // Sharp mode: a motion pass refreshes one element of every block (blocks of 2 or 4), so the picture keeps its
+      // full detail and its elements only differ in age. That looks right as long as little changes during one
+      // round of passes, so the speed of the geometry follows what the board can draw: rjChanged of the finished
+      // pass is the share of the elements that changed clearly since their last refresh.
+      const bool fine = engMotionSharp && (engMorphStep == 2 || engMorphStep == 4);
+      if (fine && idle && engFine && rjChanged != 255) {
+        // small steps: the measure looks back over a whole round, so a quick correction would overshoot
+        if (rjChanged > 56) engRate *= rjChanged > 120 ? 0.75f : 0.9f;           // more than 22 percent: slower
+        else if (rjChanged < 26) engRate *= 1.04f;                                // less than 10 percent: faster
+        engRate = fclampf(engRate, 0.05f, 1.0f);
+      }
+      if (!fine) engRate = engRate + 0.1f > 1.0f ? 1.0f : engRate + 0.1f;
+      engFine = fine ? 1 : 0;
       RenderJob j; j.g = g; j.startStep = engMorphStep; j.endStep = engMorphStep; j.dissolve = 1; j.skipDone = 0; j.fresh = 0;
+      j.sub = fine ? (int8_t)engSub : (int8_t)-1;
+      if (fine) engSub = (uint8_t)((engSub + 1) % (engMorphStep * engMorphStep));
       renderSubmit(j); lastGeom = g; engLastSubmit = now;
     }
   } else if (renderIdle() && rjDoneStep > 1) {
-    // the picture stands still: finish it to full detail
-    RenderJob j; j.g = g; j.startStep = (uint8_t)(rjDoneStep / 2); j.endStep = 1; j.dissolve = 0; j.skipDone = 1; j.fresh = 0;
+    // the picture stands still: finish it to full detail. After interleaved passes every element is drawn again,
+    // because the elements are of different age.
+    RenderJob j; j.g = g; j.startStep = (uint8_t)(rjDoneStep / 2); j.endStep = 1; j.dissolve = 0; j.skipDone = engFine ? 0 : 1; j.fresh = 0; j.sub = -1;
     renderSubmit(j); engLastSubmit = now;
+    engFine = 0;
   }
   if (engFullBusy && (renderIdle() || rjDoneStep == 1)) engFullBusy = false;
   // palettes and tables
@@ -591,6 +750,8 @@ static void engineTick(uint32_t dtMs) {
 static void engineHalt() {
   RenderJob j;
   memset(&j, 0, sizeof(j));
+  j.sub = -1;
+  engFine = 0;
   renderSubmit(j);
   for (int i = 0; i < 2000 && !renderIdle(); i++) halIdle(2);
   engHaveGeom = false;

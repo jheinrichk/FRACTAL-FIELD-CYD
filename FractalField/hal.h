@@ -31,12 +31,15 @@ struct RfBleSnap  { uint32_t adv; int32_t rssiSum; int8_t rssiMax; uint16_t devE
 #include <TFT_eSPI.h>             // display settings: tft_setup.h in this folder
 #include <esp_random.h>
 #include <esp_heap_caps.h>
+#include <esp_system.h>
+#include <esp_attr.h>
 #include <nvs.h>
 #include <time.h>
 #include <sys/time.h>
 #if FF_RF
 #include <WiFi.h>
 #include <esp_sntp.h>
+#include <esp_wifi.h>
 #if FF_BLE
 #include <esp32-hal-bt.h>
 #include <esp_bt.h>
@@ -69,7 +72,11 @@ static void halBacklight(int pct) {
   if (pct > 100) pct = 100;
   ledcWrite(PIN_TFT_BL, (uint32_t)(pct * 255 / 100));
 }
-static void halInvert(bool on) { tft.invertDisplay(on); }
+// "Invert colours" in Settings is counted from the panel's normal state. An IPS ST7789 panel shows true
+// colours only with its inversion ON, so on such a panel "not inverted" has to send the ON command.
+// (Until r4 this always sent OFF for "not inverted", which gave a negative picture on board 1.)
+#define FF_PANEL_INV_NORMAL (FF_PANEL_ST7789 && !FF_PANEL_INV_OFF)
+static void halInvert(bool on) { tft.invertDisplay(on != (FF_PANEL_INV_NORMAL != 0)); }
 static void halFlip(bool on) { halFlipped = on; tft.setRotation(on ? 3 : 1); }
 
 // ------------------------------------------------------------------ touch chip (XPT2046)
@@ -136,6 +143,7 @@ static bool halBootHeld() { return digitalRead(PIN_BOOT) == LOW; }
 
 // ------------------------------------------------------------------ system
 static uint32_t halRand() { return esp_random(); }
+static uint32_t halEntropy() { return esp_random(); }      // differs at every power-up
 static uint32_t halFreeHeap() { return (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL); }
 static void halRestart() { delay(50); ESP.restart(); }
 static void halFrameEnd() {}
@@ -162,6 +170,12 @@ static inline void halWorkerBreath() {
 static bool halPrefGet(const char* key, void* buf, size_t len) {
   if (halPrefs.getBytesLength(key) != len) return false;
   return halPrefs.getBytes(key, buf, len) == len;
+}
+// a stored block that may be shorter than the buffer (settings of an earlier version); returns its length, 0 = none
+static size_t halPrefGetUpTo(const char* key, void* buf, size_t cap) {
+  const size_t n = halPrefs.getBytesLength(key);
+  if (!n || n > cap) return 0;
+  return halPrefs.getBytes(key, buf, n) == n ? n : 0;
 }
 static bool halPrefPut(const char* key, const void* buf, size_t len) { return halPrefs.putBytes(key, buf, len) == len; }
 static void halPrefPutU8(const char* key, uint8_t v) { halPrefs.putUChar(key, v); }
@@ -273,6 +287,24 @@ static void halSetEpoch(uint32_t t) { struct timeval tv = { (time_t)t, 0 }; sett
 static void halSetTz(const char* tz) { setenv("TZ", tz, 1); tzset(); }
 static void halLocal(uint32_t t, struct tm& out) { time_t tt = (time_t)t; localtime_r(&tt, &out); }
 static uint32_t halMkTime(struct tm& v) { v.tm_isdst = -1; return (uint32_t)mktime(&v); }
+// The clock through a restart. The board has no battery clock: the time is lost when the power goes or the reset
+// key is pressed (an upload ends with such a reset). A restart made by the program itself (Restart in Settings and
+// RF Studio, or a fault) keeps the memory of the low-power domain, so the time and how it was set are noted there
+// once a second and taken back after such a restart.
+#define HAL_KEEP_MAGIC 0xFC10C000u
+static RTC_NOINIT_ATTR uint32_t halKeepTag;
+static RTC_NOINIT_ATTR uint32_t halKeepEpoch;
+static void halClockNote(uint8_t state) { halKeepEpoch = (uint32_t)time(nullptr); halKeepTag = HAL_KEEP_MAGIC | (uint32_t)state; }
+// 0 = nothing kept, else the state noted before the restart. Puts the system time back if it started again.
+static uint8_t halClockKept() {
+  const esp_reset_reason_t why = esp_reset_reason();
+  const bool soft = why == ESP_RST_SW || why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT || why == ESP_RST_BROWNOUT;
+  const uint32_t tag = halKeepTag, was = halKeepEpoch;
+  halKeepTag = 0;
+  if (!soft || (tag & 0xFFFFFF00u) != HAL_KEEP_MAGIC || !(tag & 0xFFu) || was < 1735689600u) return 0;     // 1735689600 = 1 Jan 2025
+  if ((uint32_t)time(nullptr) < was) halSetEpoch(was + 2u);        // the system clock began again: a restart takes about two seconds
+  return (uint8_t)(tag & 0xFFu);
+}
 
 // ------------------------------------------------------------------ radios
 #if FF_RF
@@ -312,8 +344,23 @@ static int rfWifiScanPoll(RfWifiSnap& s) {        // -1 still running, -2 failed
   return 0;
 }
 // Wi-Fi setup page of the clock: here the network names are needed so the user can pick their own.
-static bool wifiListStart() { if (!halWifiOn()) return false; WiFi.scanDelete(); return WiFi.scanNetworks(true, false, false, 200) != WIFI_SCAN_FAILED; }
-static int  wifiListPoll() { int n = WiFi.scanComplete(); return n == WIFI_SCAN_RUNNING ? -1 : (n < 0 ? -2 : n); }
+// passive = the slower second look: the board only listens, 320 ms on every channel.
+// A sweep of RF Studio may still be under way when the page opens. The driver runs one scan at a time, so the list
+// scan starts when that sweep has ended (until r4 the two could take each other's result).
+static bool wifiListForeign = false, wifiListPassive = false;
+static bool wifiListScan() { WiFi.scanDelete(); return WiFi.scanNetworks(true, false, wifiListPassive, wifiListPassive ? 320 : 220) != WIFI_SCAN_FAILED; }
+static bool wifiListStart(bool passive) {
+  if (!halWifiOn()) return false;
+  wifiListPassive = passive;
+  wifiListForeign = WiFi.scanComplete() == WIFI_SCAN_RUNNING;
+  return wifiListForeign ? true : wifiListScan();
+}
+static int wifiListPoll() {                         // -1 still looking, -2 failed, else the number of entries
+  int n = WiFi.scanComplete();
+  if (n == WIFI_SCAN_RUNNING) return -1;
+  if (wifiListForeign) { wifiListForeign = false; return wifiListScan() ? -1 : -2; }
+  return n < 0 ? -2 : n;
+}
 static void wifiListItem(int i, char* ssid, int cap, int& rssi) { strlcpy(ssid, WiFi.SSID(i).c_str(), cap); rssi = WiFi.RSSI(i); }
 static void wifiListEnd() { WiFi.scanDelete(); }
 
@@ -323,6 +370,8 @@ static void halNtpCb(struct timeval*) { halNtpGot = true; }
 static void ntpConnect(const char* ssid, const char* pass) {
   halWifiOn();
   halNtpGot = false;
+  if (WiFi.scanComplete() == WIFI_SCAN_RUNNING) { esp_wifi_scan_stop(); delay(30); }     // a sweep under way would block the join
+  WiFi.scanDelete();
   WiFi.begin(ssid, pass);
 }
 static bool ntpLinked() { return WiFi.status() == WL_CONNECTED; }

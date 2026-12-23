@@ -22,7 +22,7 @@ alignas(16) static uint8_t webWorkerStack[262144];      // the geometry task's o
 static const char* webPageName() {
   struct { const Page* p; const char* n; } t[] = { { &PAGE_SPLASH, "splash" }, { &PAGE_MENU, "menu" }, { &PAGE_CONSOLE, "console" }, { &PAGE_ART, "art" }, { &PAGE_STOPS, "stops" },
     { &PAGE_MORE, "more" }, { &PAGE_SAVE, "save" }, { &PAGE_GALLERY, "gallery" }, { &PAGE_PREVIEW, "preview" }, { &PAGE_RF, "rf" }, { &PAGE_SETTINGS, "settings" }, { &PAGE_HELP, "help" },
-    { &PAGE_CALIB, "calib" }, { &PAGE_CLOCK, "clock" }, { &PAGE_CLOCKSET, "clockset" }, { &PAGE_TIMESET, "timeset" }, { &PAGE_WIFI, "wifi" }, { &PAGE_PAD, "pad" }, { &PAGE_FRACT, "fract" },
+    { &PAGE_CALIB, "calib" }, { &PAGE_COLTEST, "coltest" }, { &PAGE_CLOCK, "clock" }, { &PAGE_CLOCKSET, "clockset" }, { &PAGE_TIMESET, "timeset" }, { &PAGE_WIFI, "wifi" }, { &PAGE_PAD, "pad" }, { &PAGE_FRACT, "fract" },
     { &PAGE_GAME, "game" }, { &PAGE_GAMEMENU, "gamemenu" }, { &PAGE_PICK, "pick" }, { &PAGE_KB, "kb" }, { &PAGE_CONFIRM, "confirm" } };
   for (auto& e : t) if (e.p == pageCur) return e.n;
   return "?";

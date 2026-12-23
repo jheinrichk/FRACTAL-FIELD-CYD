@@ -5,6 +5,7 @@
 
 #define FF_NAME    "FRACTAL//FIELD"
 #define FF_VERSION "1.0.0"
+#define FF_REV     "r5"         // revision of this sketch, shown in Settings beside the version
 #define FF_AUTHOR  "Johannes Kohler"
 
 #define SCREEN_W 320
@@ -23,6 +24,7 @@
 #define ITER_MAX      200   // upper limit of the iteration depth slider
 #define POINT_BUDGET 110000 // points plotted for fern, dragon and attractor families
 #define WORKER_STACK 6144   // bytes of stack for the geometry task
+#define FIELD_SMOOTH 1      // 1 = a reduced artwork field (240x180, 160x120) is stretched to the screen with a blend, 0 = element doubling
 
 // ---------------------------------------------------------------- gestures (pixels, milliseconds)
 #define HOLD_MENU_MS   5000 // stationary hold that opens the menu (specification: five seconds)

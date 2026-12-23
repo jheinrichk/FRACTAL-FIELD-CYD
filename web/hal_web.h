@@ -99,6 +99,12 @@ static bool halPrefGet(const char* key, void* buf, size_t len) {
   memcpy(buf, it->second.data(), len);
   return true;
 }
+static size_t halPrefGetUpTo(const char* key, void* buf, size_t cap) {
+  auto it = webPrefs.find(key);
+  if (it == webPrefs.end() || it->second.empty() || it->second.size() > cap) return 0;
+  memcpy(buf, it->second.data(), it->second.size());
+  return it->second.size();
+}
 static bool halPrefPut(const char* key, const void* buf, size_t len) {
   webPrefs[key] = std::vector<uint8_t>((const uint8_t*)buf, (const uint8_t*)buf + len);
   js_store_put(0, key, (const uint8_t*)buf, (int)len);
@@ -208,6 +214,9 @@ static void halSetEpoch(uint32_t t) { webEpochOfs = (double)t - js_now() / 1000.
 static void halSetTz(const char* tz) { tzParse(tz, webTz); }
 static void halLocal(uint32_t t, struct tm& out) { tzLocal(webTz, t, out); }
 static uint32_t halMkTime(struct tm& v) { return tzMkTime(webTz, v); }
+static void halClockNote(uint8_t) {}
+static uint8_t halClockKept() { return 0; }             // the page starts the program anew: as after the reset key
+static uint32_t halEntropy() { return (uint32_t)((uint64_t)(js_epoch() * 1000.0)) * 2654435761u; }
 
 // ---- radios (made up; the page sets how busy the surroundings are) ------------------------------
 static bool halWifiUp = false;
@@ -228,7 +237,7 @@ static int rfWifiScanPoll(RfWifiSnap& s) {
 }
 static const char* const WEB_SSIDS[] = { "Demo Network", "Workshop 2.4", "Guest", "Phone hotspot" };
 static double webListT0 = 0;
-static bool wifiListStart() { webListT0 = js_now(); halWifiUp = true; return true; }
+static bool wifiListStart(bool) { webListT0 = js_now(); halWifiUp = true; return true; }
 static int  wifiListPoll() { return js_now() - webListT0 < 1200 ? -1 : 4; }
 static void wifiListItem(int i, char* ssid, int cap, int& rssi) { snprintf(ssid, (size_t)cap, "%s", WEB_SSIDS[i & 3]); rssi = -48 - i * 9; }
 static void wifiListEnd() {}
